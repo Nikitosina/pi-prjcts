@@ -76,22 +76,36 @@ export type AttachmentMeta = { filename: string; kind: "image" | "text" | "pdf";
 const ATTACHMENT_FILE = /^attachments\/([0-9a-f-]{36})\/[^/]+$/;
 const ATTACHMENT_META = /^attachments\/[0-9a-f-]{36}\.meta$/;
 export const attachmentMetaPath = (id: string) => `attachments/${id}.meta`;
-/** The record of an attachment, or null when it is missing, not a regular file or malformed. */
-export function readAttachmentMeta(dir: string, id: string): AttachmentMeta | null {
+const META_MAX_BYTES = 2048;
+/** The kind and MIME pairs `detectUpload` produces; nothing else is trusted from the record. */
+const META_MIMES: Record<AttachmentMeta["kind"], readonly string[]> = {
+  image: ["image/png", "image/jpeg", "image/webp"],
+  pdf: ["application/pdf"],
+  text: ["text/plain; charset=utf-8"],
+};
+/** The record of an attachment, or null when it is missing, not a regular file, oversized, malformed, off the known pairs, or names another file than `filename`. */
+export function readAttachmentMeta(dir: string, id: string, filename?: string): AttachmentMeta | null {
   try {
-    const path = join(dir, attachmentMetaPath(id));
-    if (!lstatSync(path).isFile()) return null;
+    const path = join(dir, attachmentMetaPath(id)),
+      stat = lstatSync(path);
+    if (!stat.isFile() || stat.size > META_MAX_BYTES) return null;
     const meta = JSON.parse(readFileSync(path, "utf8"));
-    return typeof meta?.filename === "string" && typeof meta.mime === "string" && ["image", "text", "pdf"].includes(meta.kind)
-      ? meta
-      : null;
+    if (
+      !meta ||
+      Object.keys(meta).sort().join() !== "filename,kind,mime" ||
+      typeof meta.filename !== "string" ||
+      !META_MIMES[meta.kind as AttachmentMeta["kind"]]?.includes(meta.mime) ||
+      (filename !== undefined && meta.filename !== filename)
+    )
+      return null;
+    return meta;
   } catch {
     return null;
   }
 }
 function storedKind(dir: string, path: string): { kind: ArtifactKind; mime: string } {
   const id = ATTACHMENT_FILE.exec(path)?.[1],
-    meta = id ? readAttachmentMeta(dir, id) : null;
+    meta = id ? readAttachmentMeta(dir, id, path.split("/").at(-1)) : null;
   return meta ? { kind: meta.kind === "pdf" ? "other" : meta.kind, mime: meta.mime } : artifactKind(path);
 }
 export function artifactKind(path: string): { kind: ArtifactKind; mime: string } {

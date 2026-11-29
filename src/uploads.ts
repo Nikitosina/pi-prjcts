@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Type, type Static } from "typebox";
 import { modelCopy, sniffImageMime, type ResultBlock } from "./binary-results.ts";
@@ -146,9 +146,12 @@ export function listUploads(dir: string): UploadRecord[] {
 export function uploadRecord(dir: string, id: string): UploadRecord {
   parse(Id, id);
   const path = folder(dir);
-  const record = path ? listUploads(dir).find((item) => item.id === id) : undefined;
-  if (!record) throw new Error("Unknown upload for this project");
-  return record;
+  try {
+    if (path) return parse(UploadRecord, readJson(join(path, `${id}.json`)));
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+  throw new Error("Unknown upload for this project");
 }
 
 export function uploadText(dir: string, id: string): { record: UploadRecord; text: string } {
@@ -175,19 +178,19 @@ export function deleteUpload(dir: string, id: string): { deleted: string } {
 
 export type ImagePart = { type: "image"; data: string; mimeType: string };
 /** The bounded image the model sees for an upload; null for non-images and for uploads stored before copies existed. */
-export function uploadModelCopy(dir: string, id: string): ImagePart | null {
+export async function uploadModelCopy(dir: string, id: string): Promise<ImagePart | null> {
   const record = uploadRecord(dir, id),
     path = join(folder(dir)!, `${record.id}.model`);
-  if (record.kind !== "image" || !existsSync(path)) return null;
-  const bytes = readFileSync(path),
-    mimeType = sniffImageMime(bytes);
-  return mimeType ? { type: "image", data: bytes.toString("base64"), mimeType } : null;
+  if (record.kind !== "image") return null;
+  const bytes = await readFile(path).catch(() => null),
+    mimeType = bytes && sniffImageMime(bytes);
+  return bytes && mimeType ? { type: "image", data: bytes.toString("base64"), mimeType } : null;
 }
 
 /** Result of reading an image upload: its record and reference as text, plus the bounded copy when one exists. */
-export function uploadImageResult(dir: string, id: string): ResultBlock[] {
+export async function uploadImageResult(dir: string, id: string): Promise<ResultBlock[]> {
   const record = uploadRecord(dir, id),
-    copy = uploadModelCopy(dir, id);
+    copy = await uploadModelCopy(dir, id);
   const note = copy
     ? "Reduced copy attached; the full image is the owner's upload."
     : "No reduced copy; the owner can view the image in the Knowledge tab.";

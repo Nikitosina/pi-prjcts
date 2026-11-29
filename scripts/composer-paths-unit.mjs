@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { PathSource, pathsFromTransfer } from "../web/path-drop.js";
 import { MAX_FILES, imageNumbers, parseAttachments, refusalFor, sentFilesHtml } from "../web/attachments.js";
-import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { closeSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
@@ -15,6 +15,7 @@ import {
   saveAttachment,
 } from "../src/chat-attachments.ts";
 import { chatArtifactScope, listArtifacts, openArtifact } from "../src/artifacts.ts";
+import { ownerText } from "../src/chat-attachments.ts";
 import { saveUpload } from "../src/uploads.ts";
 import { searchProject } from "../src/knowledge-search.ts";
 
@@ -53,7 +54,7 @@ function png(width, height) {
 const withHome = async (run) => {
   const root = mkdtempSync(join(tmpdir(), "chat-attachments-"));
   try {
-    await run(root, chatArtifactScope("11111111-1111-1111-1111-111111111111", "main"));
+    return await run(root, chatArtifactScope("11111111-1111-1111-1111-111111111111", "main"));
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
@@ -167,6 +168,75 @@ const hostCases = [
         assert.equal((await hits("quokkaplan")).length, 0, "the block's file name is not chat text");
         assert.equal((await hits("pdftotext")).length, 0, "nor is its instruction");
         assert.equal((await hits("zebrafinch")).length, 1, "the owner's own words are found");
+      }),
+  ],
+  [
+    "T1 a forged or mismatched record is no record: the file is served by its extension, never with the forged MIME",
+    () =>
+      withHome(async (root, scope) => {
+        const record = saveAttachment(root, scope, { filename: "photo", bytes: png(40, 30) }),
+          meta = join(root, "artifacts", scope, "attachments", `${record.id}.meta`);
+        const served = () => openArtifact(root, scope, `attachments/${record.id}/photo`);
+        for (const forged of [
+          { filename: "photo", kind: "image", mime: "text/html" },
+          { filename: "photo", kind: "text", mime: "image/png" },
+          { filename: "other", kind: "image", mime: "image/png" },
+          { filename: "photo", kind: "image", mime: "image/png", extra: "x".repeat(4000) },
+        ]) {
+          writeFileSync(meta, JSON.stringify(forged));
+          const opened = served();
+          closeSync(opened.fd);
+          assert.equal(opened.mime, "application/octet-stream", JSON.stringify(forged).slice(0, 80));
+          assert.equal(opened.kind, "other");
+        }
+        writeFileSync(meta, JSON.stringify({ filename: "photo", kind: "image", mime: "image/png" }));
+        const good = served();
+        closeSync(good.fd);
+        assert.equal(good.mime, "image/png");
+      }),
+  ],
+  [
+    "T3 only an attachment block at the end of an owner message is stripped from search text",
+    async () => {
+      const block = `\n\n${HEADER}\n- text · 4 bytes · artifact:x/attachments/y/z.txt`;
+      assert.equal(ownerText(`hello${block}`), "hello");
+      const quoted = `what does "${HEADER}" mean?\n\nzebrafinch after the quote`;
+      assert.equal(ownerText(quoted), quoted, "a quoted header with text after it stays");
+      assert.equal(ownerText(`${quoted}${block}`), quoted, "only the real block goes");
+      const search = async (role, text) =>
+        withHome(
+          async (root) =>
+            (
+              await searchProject(root, "zebrafinch", async () => ({
+                chats: [{ id: "main", title: "Main", archived: false, conversationId: 1, messages: [{ index: 0, role, at: 1, text }] }],
+                threads: [],
+              }))
+            ).results.filter((hit) => hit.source === "chat").length,
+        );
+      let found = 0;
+      await withHome(async (root) => {
+        const sources = async () => ({
+          chats: [
+            { id: "main", title: "Main", archived: false, conversationId: 1, messages: [{ index: 0, role: "user", at: 1, text: quoted }] },
+          ],
+          threads: [],
+        });
+        found = (await searchProject(root, "zebrafinch", sources)).results.filter((hit) => hit.source === "chat").length;
+      });
+      assert.equal(found, 1, "the text after a quoted header is searchable");
+      assert.equal(await search("assistant", `zebrafinch${block}`), 1, "an assistant message is indexed verbatim");
+    },
+  ],
+  [
+    "T5 an unreadable upload record elsewhere does not break a send; only the ids not in the chat are looked up",
+    () =>
+      withHome(async (root, scope) => {
+        mkdirSync(join(root, "uploads"), { recursive: true });
+        writeFileSync(join(root, "uploads", `${"9".repeat(8)}-9999-9999-9999-${"9".repeat(12)}.json`), "{not json");
+        const record = saveAttachment(root, scope, { filename: "a.txt", bytes: Buffer.from("x") });
+        const { content } = await attachmentMessage(root, scope, "hi", [record.id, A], true);
+        assert.match(content, /a\.txt|text · 1 bytes/);
+        assert.match(content, new RegExp(`deleted attachment ${A}`));
       }),
   ],
   [

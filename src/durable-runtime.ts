@@ -3572,7 +3572,7 @@ export function maintainedKnowledgeTools(
       const { record, text } = uploadText(dir, args.uploadId);
       if (record.kind !== "image")
         return textPageResult(args.limit, (n) => ({ untrusted: true, record, ...textPage(text, args.offset, Math.min(n, 20_000)) }));
-      return { output: uploadImageResult(dir, record.id) };
+      return { output: await uploadImageResult(dir, record.id) };
     },
   });
   return [list, read, history, allNotes, write, note, search, uploads, uploadRead];

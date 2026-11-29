@@ -205,7 +205,8 @@ export function mountAttachments({ client, form, scope, changed, notify }) {
         },
       });
       if (item.removed) {
-        // Removed while uploading: the reply is the first time the id is known.
+        // Removed while uploading: the reply is the first time the id is known. The same file picked twice shares it, so the draft's other uploads settle first.
+        await Promise.all(items(key).map((other) => other.settled));
         if (!items(key).some((other) => other.record?.id === record.id)) discard(item, record.id);
         return;
       }
@@ -242,7 +243,7 @@ export function mountAttachments({ client, form, scope, changed, notify }) {
         chat,
       };
       list.push(item);
-      if (!refusal) void start(key, project, chat, item, file);
+      if (!refusal) item.settled = start(key, project, chat, item, file);
     }
     touch(key);
     const last = tray.lastElementChild;

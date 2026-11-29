@@ -7,7 +7,7 @@ import { modelCopy } from "./binary-results.ts";
 import { Id, parse } from "./state.ts";
 import {
   detectUpload,
-  listUploads,
+  uploadRecord,
   UPLOAD_MAX_BYTES,
   uploadModelCopy,
   validUploadName,
@@ -122,12 +122,15 @@ type Described = {
 };
 
 function describe(controlRoot: string, scope: string, ids: readonly string[]): Described[] {
-  const uploads = new Map(listUploads(controlRoot).map((record) => [record.id, record]));
   const items = ids.map((id): Described => {
     const found = locate(controlRoot, scope, id);
     if (found) return { id, ...found, ref: artifactRef(scope, relative(id, found.filename)) };
-    const old = uploads.get(id);
-    return old ? { id, filename: old.filename, kind: old.kind, mime: old.mime, size: old.size, ref: `upload ${id}`, legacy: true } : { id };
+    try {
+      const old = uploadRecord(controlRoot, id);
+      return { id, filename: old.filename, kind: old.kind, mime: old.mime, size: old.size, ref: `upload ${id}`, legacy: true };
+    } catch {
+      return { id };
+    }
   });
   const images = items.filter((item) => item.kind === "image" && !item.legacy);
   if (images.length > 1) images.forEach((item, index) => (item.number = index + 1));
@@ -137,7 +140,7 @@ function describe(controlRoot: string, scope: string, ids: readonly string[]): D
 /** Reads one image file asynchronously and reduces it; only called for images that go to the model. */
 async function copyOf(controlRoot: string, scope: string, item: Described): Promise<ImagePart | null> {
   if (item.kind !== "image") return null;
-  if (item.legacy) return uploadModelCopy(controlRoot, item.id);
+  if (item.legacy) return uploadModelCopy(controlRoot, item.id).catch(() => null);
   try {
     const opened = openArtifact(controlRoot, scope, relative(item.id, item.filename!));
     try {
@@ -153,10 +156,11 @@ async function copyOf(controlRoot: string, scope: string, item: Described): Prom
 }
 const label = (item: Described) => (item.number ? `Image ${item.number}` : undefined);
 
-/** The owner's own text of a message, without the block the host appended. */
+const BLOCK_TAIL = new RegExp(`^${ATTACHMENT_HEADER.replace("[", "\\[")}[^\\n]*\\]\\n- [^\\n]*(\\n- [^\\n]*)*$`);
+/** An owner message's own text: only a block the host appended at its very end is cut; anything else, a quoted header included, stays. */
 export function ownerText(text: string): string {
   const at = text.lastIndexOf(`\n\n${ATTACHMENT_HEADER}`);
-  return at < 0 ? text : text.slice(0, at);
+  return at >= 0 && BLOCK_TAIL.test(text.slice(at + 2)) ? text.slice(0, at) : text;
 }
 
 /** The text parts the model gets: the message, then each reduced image copy, behind its "Image N" label when the message has several images. */

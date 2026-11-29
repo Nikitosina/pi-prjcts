@@ -111,7 +111,7 @@ function transcriptCorpus(dir: string, sources: SearchSources): Chunk[] {
     for (const { text, ...message } of chat.messages)
       add(
         chat.conversationId,
-        { ...message, text: ownerText(text) },
+        { ...message, text: message.role === "user" ? ownerText(text) : text },
         { source: "chat", chatId: chat.id, chat: chat.title, archived: chat.archived, ...message },
       );
   for (const thread of sources.threads) {

@@ -535,18 +535,61 @@ await kit.run(async () => {
   // R3: a chip removed while its upload is in flight loses the file once the reply is in; a failed delete tells the owner.
   await ev(`__chips().length && Array.from({ length: __chips().length }, () => __remove(0))`);
   await page.waitFor(`__chips().length === 0`, "R3 tray empty");
+  await ev(`(() => {
+    window.__deletes = [];
+    window.__heldReplies = [];
+    const f = window.fetch;
+    window.fetch = (url, init) => {
+      if (String(init?.body).includes("attachment-delete")) window.__deletes.push(JSON.parse(init.body).attachmentId);
+      return window.__failDelete && String(init?.body).includes("attachment-delete") ? Promise.reject(new Error("boom")) : f(url, init);
+    };
+    const send = XMLHttpRequest.prototype.send;
+    XMLHttpRequest.prototype.send = function (body) {
+      const onload = this.onload;
+      this.onload = (event) => (window.__holdReplies ? window.__heldReplies.push(() => onload.call(this, event)) : onload.call(this, event));
+      return send.call(this, body);
+    };
+  })()`);
+  await ev(`window.__holdReplies = true`);
   await ev(`__dropFiles([["late.txt", "text/plain", "late bytes"]])`);
-  await page.waitFor(`__chips().length === 1`, "R3 chip");
+  await kit.eventually(
+    () => kit.attachmentFiles(id).some((f) => f.name === "late.txt"),
+    "R3 the host stored the file while its reply is held",
+  );
+  const stored = kit.attachmentFiles(id).find((f) => f.name === "late.txt");
+  check(
+    "R3 the file exists and the chip is still uploading",
+    (await ev(`__chips().length === 1 && __chips()[0].state === "uploading"`)) && (await ev(`window.__heldReplies.length`)) === 1,
+    await ev(`__chips()`),
+  );
   await ev(`__remove(0)`);
+  await ev(`window.__holdReplies = false; window.__heldReplies.splice(0).forEach((run) => run())`);
   await kit.eventually(
     () => !kit.attachmentFiles(id).some((f) => f.name === "late.txt"),
-    "R3 the removed, uploading chip's file is not kept",
+    "R3 the removed, uploading chip's file is deleted",
   );
-  await kit.delay(800);
-  check("R3 no file of a chip removed mid-upload is left", !kit.attachmentFiles(id).some((f) => f.name === "late.txt"));
-  await ev(
-    `(() => { const f = window.fetch; window.fetch = (url, init) => window.__failDelete && String(init?.body).includes("attachment-delete") ? Promise.reject(new Error("boom")) : f(url, init); })()`,
+  const deletes = await ev(`window.__deletes`);
+  check(
+    "R3 exactly one delete went out, for the id the reply returned",
+    deletes.length === 1 && deletes[0] === stored.id && !kit.attachmentFiles(id).some((f) => f.name === "late.txt"),
+    deletes,
   );
+  // T2: the same file picked twice at once shares one host id; removing the first chip must not delete the file the second one reports ready.
+  await ev(`window.__deletes.length = 0; window.__holdReplies = true`);
+  await ev(`__dropFiles([["twin.txt", "text/plain", "twin bytes"]])`);
+  await ev(`__dropFiles([["twin.txt", "text/plain", "twin bytes"]])`);
+  await page.waitFor(`__chips().length === 2 && window.__heldReplies.length === 2`, "T2 two uploads held");
+  await ev(`__remove(0)`);
+  await ev(`window.__holdReplies = false; window.__heldReplies.splice(0).forEach((run) => run())`);
+  await page.waitFor(`__chips().length === 1 && __chips()[0].state === "ready"`, "T2 the survivor is ready");
+  await kit.delay(500);
+  check(
+    "T2 the surviving twin keeps its file and no delete went out",
+    kit.attachmentFiles(id).some((f) => f.name === "twin.txt") && (await ev(`window.__deletes.length`)) === 0,
+    await ev(`window.__deletes`),
+  );
+  await ev(`__remove(0)`);
+  await kit.eventually(() => !kit.attachmentFiles(id).some((f) => f.name === "twin.txt"), "T2 removing the last twin deletes the file");
   await ev(`__dropFiles([["keep.txt", "text/plain", "keep bytes"]])`);
   await page.waitFor(`__chips().length === 1 && __chips()[0].state === "ready"`, "R3 keep ready");
   await ev(`window.__failDelete = true; __remove(0)`);
