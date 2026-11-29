@@ -40,10 +40,12 @@ The Providers menu writes one boolean per provider through `limits-visibility` t
 
 | Endpoint | Credential | Documented? |
 |---|---|---|
-| `GET https://api.anthropic.com/api/oauth/usage` | `anthropic.access` from Pi's `auth.json` | **No, undocumented.** Same call Claude Code and Orca make. |
+| `GET https://api.anthropic.com/api/oauth/usage` | `anthropic.access` from Pi's `auth.json`; else the Claude Code CLI sign-in (below) | **No, undocumented.** Same call Claude Code and Orca make. |
 | `GET https://chatgpt.com/backend-api/wham/usage` | `openai-codex.access` + `accountId` from Pi's `auth.json`, else `~/.codex/auth.json` | **No, undocumented.** Same call the Codex app and Orca make. |
 
 Claude and Codex logins are read through Pi's own credential resolver, which renews an expiring OAuth token under the auth-store lock (the path a model request takes), so a token that expired while Pi was idle is renewed instead of being sent stale. The token is read again on every attempt and never cached; after a 401/403 it is re-read once and a different token is tried. Only a real 401/403 (or no login at all) shows "sign-in rejected" / "Not connected". A network error, timeout, 5xx or 429 shows "Couldn't reach Claude" (or the provider's own wording) and keeps the last numbers; nothing retries until the next refresh. Cursor still reads its token from disk.
+
+**Claude Code fallback.** When Pi's `anthropic` login is missing or rejected (renewal refused, or the endpoint answers 401/403), the Claude poller reads the Claude Code CLI access token and calls the same endpoint with it. That is the login `claude-bridge` models run through, so it is often valid while Pi's own login is dead. The credential JSON (`claudeAiOauth.accessToken`, `expiresAt`) comes from the macOS login keychain (generic password `Claude Code-credentials`), else `$CLAUDE_CONFIG_DIR/.credentials.json` (default `~/.claude/.credentials.json`). It is strictly read-only: never refreshed (that would rotate Claude Code's refresh token and sign the CLI out), never written, read again on every attempt, never cached, and never sent anywhere but the usage endpoint. If its access token has expired the row says "Claude Code sign-in expired; it renews the next time Claude Code runs" and stays signed out; with no Claude Code credential either, Pi's own reason is shown. Transient Pi failures (network, 5xx, 429) do not fall back. Tests inject the source: `setClaudeCodeCredentialReader`, `PI_PROJECTS_CLAUDE_CODE_CREDENTIALS` (file path) and `PI_PROJECTS_CLAUDE_CODE_KEYCHAIN=off`; `scripts/run-e2e.mjs` sets the last two so no script reads the real keychain or `~/.claude`.
 
 **3. Cursor: monthly percentage, with "Connect Cursor" in the page.** Cursor's quota is a monthly billing cycle, so its window is `mo` and the bar shows `Cursor 61% month`.
 
@@ -62,6 +64,6 @@ Claude and Codex logins are read through Pi's own credential resolver, which ren
 ## Checks
 
 - `node scripts/usage-limits-unit.mjs`: recorded response shapes, Kimi normalization, visibility persistence/defaults, window classification, cache-only reads and manual refresh.
-- `node scripts/usage-limits-recovery-unit.mjs`: failures, `Retry-After`, credential renewal and recovery through the refresh button.
+- `node scripts/usage-limits-recovery-unit.mjs`: failures, `Retry-After`, credential renewal, the Claude Code fallback (C1-C6 in `limits-manual-failures.md`) and recovery through the refresh button.
 - `node scripts/ui2-limits-e2e.mjs`: UI 2.0 status-line and Settings → Providers refresh, per-provider visibility and details with a fake Cursor dashboard that counts requests (cases in `scripts/limits-manual-failures.md`).
 - Fixture data for browser runs: `PI_PROJECTS_LIMITS_FIXTURE=<file>` replaces non-Cursor endpoints; `PI_PROJECTS_CURSOR_DASHBOARD` / `PI_PROJECTS_CURSOR_API` point Cursor at a local fake that also exercises Connect Cursor (used by `ui2-limits-e2e`, M26–M29); no provider is contacted.
