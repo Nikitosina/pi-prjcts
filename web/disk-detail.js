@@ -1,9 +1,10 @@
 // Disk use per active project, opened by pressing the free-disk readout in the status line. Sizes come from `storage-summary`
 // (the host reuses totals for 10 minutes); a project opens its Settings → Storage. Escape or a press elsewhere closes it.
 import { ago, esc, size } from "./format.js";
-import { emit } from "./state.js";
+import { emit, on } from "./state.js";
 
-export function mountDiskDetail(client) {
+/** `host()` is the open chat's host; a switch drops the previous host's sizes. */
+export function mountDiskDetail(host) {
   const pop = Object.assign(document.createElement("div"), { id: "disk-detail", hidden: true });
   pop.setAttribute("role", "group");
   pop.setAttribute("aria-label", "Disk use by project");
@@ -49,18 +50,26 @@ export function mountDiskDetail(client) {
     pop.style.left = `${Math.max(margin, Math.min(box.right - pop.offsetWidth, innerWidth - pop.offsetWidth - margin))}px`;
   }
   async function load(fresh) {
+    const target = host();
     loading = true;
     failed = "";
     draw();
     try {
-      summary = await client.call("storage-summary", fresh ? { fresh: true } : {});
+      const next = await target.call("storage-summary", fresh ? { fresh: true } : {});
+      if (target === host()) summary = next;
     } catch (error) {
-      failed = error instanceof Error ? error.message : String(error);
+      if (target === host()) failed = error instanceof Error ? error.message : String(error);
     } finally {
-      loading = false;
+      if (target === host()) loading = false;
       draw();
     }
   }
+  on("host", () => {
+    summary = null;
+    loading = false;
+    failed = "";
+    closeDiskDetail();
+  });
   /** The status line repainted: keep the open popup on its (new) readout and refresh the free-space heading. */
   function drawDiskDetail(freeGb) {
     free = freeGb;
