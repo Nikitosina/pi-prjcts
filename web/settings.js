@@ -1171,7 +1171,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       const focused = document.activeElement;
       if (thinking !== focused) thinking.checked = showThinking;
       if (summaries !== focused) summaries.checked = toolSummaries.enabled;
-      if (model !== focused && model.value !== toolSummaries.model) draw();
+      if (model !== focused && model.value !== (toolSummaries.model ?? "")) model.value = toolSummaries.model ?? "";
     });
     body.addEventListener("change", async (event) => {
       const target = event.target;

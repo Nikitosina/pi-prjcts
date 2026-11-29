@@ -471,7 +471,10 @@ try {
         );
         await switchTo("");
         await page.waitFor(`window.__uiHeld === true`, "ui-get held");
-        await new Promise((done) => setTimeout(done, 500)); // Chat display draws from the defaults while this machine's ui is on its way
+        await page.waitFor(
+          `${settingsOn("local")} && document.querySelector('#show-thinking')?.checked === true`,
+          "Chat display drawn on this machine while its ui is held",
+        );
         await q(`window.__uiOpen()`);
         await expect(
           "43 Chat display follows a late ui-get",
