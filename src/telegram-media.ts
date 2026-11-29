@@ -1,5 +1,6 @@
 import { closeSync, readSync } from "node:fs";
 import { basename } from "node:path";
+import { codeRanges } from "./markdown-code.ts";
 import { ArtifactError, openArtifact } from "./artifacts.ts";
 
 export const TELEGRAM_FILE_LIMIT = 50_000_000;
@@ -23,7 +24,17 @@ export class AttachmentError extends Error {
 }
 export type MediaRef = { ref: string; caption: string };
 export type TelegramPart =
-  { kind: "text"; text: string } | { kind: "media"; ref: string; caption: string } | { kind: "album"; refs: string[]; caption: string };
+  /** `text` is Telegram HTML; `rich` is the same content as rich Markdown, tried first until Telegram rejects it. */
+  | { kind: "text"; text: string; rich?: string }
+  | { kind: "media"; ref: string; caption: string }
+  | { kind: "album"; refs: string[]; caption: string };
+
+const CAPTION_CHARS = 1000;
+/** A label is a caption, not content: past this it is cut, so escaping it can never outgrow a message. */
+const clipCaption = (caption: string) => {
+  const chars = Array.from(caption);
+  return chars.length > CAPTION_CHARS ? `${chars.slice(0, CAPTION_CHARS).join("")}…` : caption;
+};
 
 // Code examples stay text; only artifact links attach files. Image syntax is consumed even for unsafe URLs.
 export function extractTelegramMedia(markdown: string): { markdown: string; media: MediaRef[] } {
@@ -31,8 +42,15 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
   markdown = markdown.replace(/[\uE000\uE001]/g, "");
   let text = "",
     cursor = 0;
-  for (const match of markdown.matchAll(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)|(!?)\[([^\]\n]*)\]\(/g)) {
-    if (match[1] || match.index < cursor) continue;
+  const code = codeRanges(markdown),
+    links = /(!?)\[([^\]\n]*)\]\(/g;
+  for (let match = links.exec(markdown); match; match = links.exec(markdown)) {
+    if (code.some(([from, to]) => match!.index >= from && match!.index < to)) {
+      // The bracket belongs to code: a real link may open right after it.
+      links.lastIndex = match.index + 1;
+      continue;
+    }
+    if (match.index < cursor) continue;
     const start = match.index + match[0].length;
     let end = start,
       depth = 1;
@@ -42,8 +60,8 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
     }
     if (depth !== 0) continue;
     const ref = markdown.slice(start, end);
-    if (!match[2] && !ref.startsWith("artifact:")) continue;
-    const index = media.push({ ref, caption: match[3] }) - 1;
+    if (!match[1] && !ref.startsWith("artifact:")) continue;
+    const index = media.push({ ref, caption: clipCaption(match[2]) }) - 1;
     text += markdown.slice(cursor, match.index) + `\uE000${index}\uE001`;
     cursor = end + 1;
   }

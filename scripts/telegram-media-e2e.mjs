@@ -70,6 +70,8 @@ const api = createServer(async (req, res) => {
   }
   if (method === "getMe") return reply({ ok: true, result: { id: 1, username: "media_bot" } });
   if (method === "setMyCommands") return (commandCalls.push(input), reply({ ok: true, result: true }));
+  // Rich messages are covered in telegram-jobs-unit.mjs; here Telegram answers an unknown method, so text takes the HTML path.
+  if (method === "sendRichMessage") return reply({ ok: false, error_code: 404, description: "Not Found: method not found" });
   assert(["sendMessage", "sendPhoto", "sendVideo", "sendDocument", "sendMediaGroup"].includes(method));
   const message_ids = Array.from({ length: method === "sendMediaGroup" ? input.media.length : 1 }, () => nextMessage++);
   const message = { method, input, message_id: message_ids[0], message_ids };
@@ -215,14 +217,12 @@ await k.run(async () => {
 
     incoming("MARK-MEDIALONG preserve the entire response");
     await k.eventually(() => sends.some((s) => s.input.text?.includes("TAIL-PRESERVED")), "Long response was truncated");
-    const longMedia = sends.find((s) => s.method === "sendDocument" && s.input.caption.includes("COORDINATOR-LONG"));
+    const longMedia = sends.find((s) => s.method === "sendDocument" && s.input.file.name === "PLAN.html");
     assert.equal(longMedia.input.file.name, "PLAN.html");
     assert.equal(longMedia.input.file.bytes.toString(), documentBytes);
     const longParts = sends.filter((s) => s === longMedia || s.input.reply_parameters?.message_id === longMedia.message_id);
-    assert.deepEqual(
-      longParts.map((s) => s.method),
-      ["sendDocument", "sendMessage", "sendMessage"],
-    );
+    // The first block is longer than a caption: the caption is the envelope, the whole text follows as a message (HTML here, the fixture has no rich method).
+    assert.ok(longParts.length >= 2 && longParts.slice(1).every((s) => s.method === "sendMessage"), longParts.map((s) => s.method).join());
     const whole = longParts.map((s) => htmlToPlain(s.input.caption ?? s.input.text)).join("");
     assert(whole.includes("long text ".repeat(650)));
     assert(whole.includes("TAIL-PRESERVED"));

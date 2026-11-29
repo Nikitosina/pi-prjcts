@@ -185,6 +185,10 @@ const api = createServer((req, res) => {
       if (res.destroyed) return;
       return reply(200, { ok: true, result: ready().slice(0, 100) });
     }
+    // Rich messages are covered in telegram-jobs-unit.mjs; this fake answers an unknown method, so every text takes the HTML path.
+    if (method === "sendRichMessage") return reply(404, { ok: false, error_code: 404, description: "Not Found: method not found" });
+    if (method === "editMessageText" && input.rich_message)
+      return reply(400, { ok: false, error_code: 400, description: "Bad Request: message text is empty" });
     if (method === "sendMessage") {
       if (tg.failWhen?.(input)) {
         tg.failWhen = null;
