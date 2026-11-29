@@ -425,7 +425,7 @@ const storedKey = async (key: string) => {
 export type ClaudeCodeCredentialReader = () => Promise<string | undefined>;
 // Claude Code suffixes the service with a hash of CLAUDE_CONFIG_DIR when that selects another profile.
 const claudeCodeKeychainService = () => {
-  const dir = process.env.CLAUDE_CONFIG_DIR;
+  const dir = process.env.CLAUDE_CONFIG_DIR?.normalize("NFC");
   return dir ? `Claude Code-credentials-${createHash("sha256").update(dir).digest("hex").slice(0, 8)}` : "Claude Code-credentials";
 };
 const readClaudeCodeKeychain: ClaudeCodeCredentialReader = () =>
@@ -438,7 +438,7 @@ const readClaudeCodeKeychain: ClaudeCodeCredentialReader = () =>
 const readClaudeCodeFile: ClaudeCodeCredentialReader = async () => {
   const path =
     process.env.PI_PROJECTS_CLAUDE_CODE_CREDENTIALS ??
-    join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), ".credentials.json");
+    join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), ".credentials.json");
   try {
     return await readFile(path, "utf8");
   } catch {
