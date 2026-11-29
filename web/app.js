@@ -26,6 +26,7 @@ import { closeHostMenu, hostMenuOpen, hostSwitcher, openHostMenu, paintHostPicke
 import {
   groupOf,
   groups,
+  HostState,
   hostOf,
   loadAllProjects,
   loadProjects,
@@ -107,7 +108,7 @@ async function select(projectId, chatId = "main", { keepFocus = false, host: pre
   }
   if (!force && !mayRedrawSettings()) return false;
   const switching = host !== openHost();
-  state.generation++;
+  const gen = ++state.generation;
   state.host = host;
   state.projectId = projectId;
   state.chatId = chatId;
@@ -125,7 +126,7 @@ async function select(projectId, chatId = "main", { keepFocus = false, host: pre
   paintCrumbs();
   if (!sameProject) watch(projectId, host);
   await refreshAll();
-  return true;
+  return gen === state.generation;
 }
 /** The selected project's change stream, on its own host; a host coming back online opens it again at once. */
 function watch(projectId, host) {
@@ -158,9 +159,13 @@ on("hosts", () => {
   document.querySelector(".list-head").hidden = remoteGroups();
   if (
     state.projectId &&
-    !groups.some((group) => group.client === state.host && group.projects.some((item) => item.id === state.projectId))
+    !groups.some(
+      (group) =>
+        group.client === state.host && group.state !== HostState.Revoked && group.projects.some((item) => item.id === state.projectId),
+    )
   ) {
-    if (state.projects[0]) void select(state.projects[0].id, "main", { force: true });
+    const next = groups.find((group) => group.client && group.state !== HostState.Revoked && group.projects[0]);
+    if (next) void select(next.projects[0].id, "main", { force: true, host: next.client });
     else {
       const url = new URL(location.href);
       url.searchParams.delete("project");

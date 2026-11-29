@@ -321,6 +321,25 @@ try {
         );
         await press(`#host-agent .ha-head [data-cmd="host-agent"]`);
 
+        // 40: a closed drawer keeps no controls of the host it was left on; reopened expanded, it loads the new host's
+        await menuItem("local", "Host agent");
+        await press(`#host-agent [data-ha-settings]`);
+        await expect("40 Host agent settings expanded", `!!document.querySelector('#ha-settings .ha-row')`);
+        await press(`#host-agent .ha-head [data-cmd="host-agent"]`);
+        await openProject("home");
+        await expect(
+          "40 a closed drawer drops the previous host's settings controls",
+          `document.querySelector('#ha-settings').innerHTML === ''`,
+        );
+        await menuItem(ids.home, "Host agent");
+        await expect(
+          "40 reopened expanded drawer shows the new host's settings",
+          `${agentOn("home")} && !!document.querySelector('#ha-settings .ha-row') && document.querySelectorAll('#ha-tier-select option').length > 1`,
+        );
+        await press(`#host-agent [data-ha-settings]`);
+        await press(`#host-agent .ha-head [data-cmd="host-agent"]`);
+        await openProject("local");
+
         // 43: a stale ?host= gives way to the host that lists the project; the owner's bookmark opens its host's Settings
         const stale = new URL(url.href);
         stale.searchParams.set("project", localProject);
@@ -339,6 +358,37 @@ try {
         await closeSettings();
         await openProject("local");
         await expect("38 43 leaving the bookmark for a local chat", onHost("local"));
+
+        // 41: a menu request that another selection supersedes opens nothing
+        await press(`[data-host-menu="${ids.home}"]`);
+        await page.waitFor(`!!document.querySelector('.host-menu')`, "host menu");
+        await q(
+          `(() => { [...document.querySelectorAll('.host-menu button')].find((b) => b.textContent.startsWith('Settings')).click(); document.querySelector('[data-host-group="local"] [data-project="${localProject}"]').click(); })()`,
+        );
+        await expect("41 a superseded Settings request opens nothing", `!document.querySelector('#settings').open && ${onHost("local")}`);
+
+        await closeSettings();
+        // 39: a draft typed while its save runs survives the save
+        await press(`[data-cmd="settings"]`);
+        await q(`document.querySelector('#settings nav [data-section="prompt"]').click()`);
+        await page.waitFor(`!!document.querySelector('#settings .pb-row')`, "prompt blocks");
+        await q(`document.querySelector('#settings [aria-label="Behavior blocks"] .pb-row').click()`);
+        await type("#settings .pb-text", " first edit");
+        await q(
+          `(() => { window.__gate = new Promise((go) => (window.__open = go)); const real = fetch; window.fetch = async (...args) => { if (String(args[1]?.body).includes('prompt-blocks-set')) { window.__held = true; await window.__gate; } return real(...args); }; })()`,
+        );
+        await press(`#settings #pb-save`);
+        await type("#settings .pb-text", " second edit");
+        assert.equal(await q(`window.__held === true`), true, "the save is held while the second edit is typed");
+        await q(`window.__open()`);
+        await page.waitFor(`!!document.querySelector('#settings [aria-label="Behavior blocks"] .pb-src.edited')`, "block saved");
+        await new Promise((done) => setTimeout(done, 400)); // the save then clears its draft and redraws
+        await expect(
+          "39 a draft typed during a save is kept",
+          `document.querySelector('#settings .pb-text').value.includes('second edit') && document.querySelector('#settings #pb-save').disabled === false`,
+        );
+        await q(`document.querySelector('#settings #pb-revert').click()`);
+        await closeSettings();
         writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
         assert.deepEqual(
           followed.filter((item) => !item.ok),
@@ -415,6 +465,21 @@ try {
           await ended;
         }
         await page.shot("after-forget", { force: true });
+
+        // 44: a revoked host leaves the open chat for an available host
+        await openProject("home");
+        await expect("44 on a Home Mac chat", `document.querySelector('#crumbs').innerText.startsWith('Home Mac')`);
+        const deviceId = await q(`(async()=> (await (await import('/inbox-wire/store.js')).get('inbox-device:${ids.home}')).id)()`);
+        await home.rpc({ action: "remote-revoke", deviceId, confirm: deviceId });
+        await page.waitFor(group(ids.home, "revoked"), "Home Mac revoked");
+        await expect("44 a revoked host leaves the open chat", onHost("local"));
+        await page.shot("after-revoke", { force: true });
+        writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
+        assert.deepEqual(
+          followed.filter((item) => !item.ok),
+          [],
+          "every follow-host case, after the revoke",
+        );
         local.result.httpErrors = local.result.httpErrors.filter((e) => !e.url.endsWith("/changes"));
       });
       assert.equal(work.result.status, "passed", work.result.failure);

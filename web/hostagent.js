@@ -44,6 +44,7 @@ export function mountHostagent(host, chat, media) {
     if (opening) forgetReveals(HOST_SCOPE, body);
     if (next) {
       void loadHostAgent();
+      if (!settingsBox.hidden) void loadModels();
       if (at === "approvals") setTimeout(() => approvalsBox.querySelector("button")?.focus(), 60);
       else setTimeout(() => input.focus(), 30);
     } else {
@@ -95,7 +96,10 @@ export function mountHostagent(host, chat, media) {
     // Drawn closed too: reopening before the new host answers must not show the previous host's transcript.
     forgetReveals(HOST_SCOPE, body);
     paint();
-    if (!isOpen()) return void loadApprovals();
+    if (!isOpen()) {
+      settingsBox.innerHTML = "";
+      return void loadApprovals();
+    }
     if (!settingsBox.hidden) paintSettings();
     void loadHostAgent();
     if (!settingsBox.hidden) void loadModels();

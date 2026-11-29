@@ -336,7 +336,9 @@ ${conflict ? `<div class="pb-conflict" role="alert"><span>Changed elsewhere sinc
         ok = await writeBlocks(replace(id, next), `${next.name ?? now.saved.name} saved`, {}, owner);
       }
       if (ok) {
-        writeDraft(owner, now.saved.id, null);
+        // Only the submitted draft goes: an edit made while the save ran is newer text.
+        const left = readDraft(owner, now.saved.id);
+        if (!left || (left.text === now.draft?.text && left.name === now.draft?.name)) writeDraft(owner, now.saved.id, null);
         draw();
       }
     });
