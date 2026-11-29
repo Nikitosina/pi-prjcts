@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { createKit, call, say, randomUUID } from "./lib/e2e-kit.mjs";
 
 const PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
-const where = `await tools.bash({ command: 'pwd; echo "ART=$PI_ARTIFACTS_DIR"; echo "CACHE=$PI_WORKSPACE_CACHE"' })`;
+const where = `await tools.bash({ command: 'pwd; echo "ART=$PI_ARTIFACTS_DIR"; echo "CACHE=$PI_WORKSPACE_CACHE"; echo "EXTRA=\${MARI_VERIFY_OUTPUT_DIR-unset}"' })`;
 let owner = "",
   root = "",
   approvalTarget = "",
@@ -53,6 +53,8 @@ const k = await createKit("codemode-native-tools", {
       if (user === "MARK-COORD") coordinatorResults = results;
       if (user === "MARK-COORD")
         return results.length < coordinatorSteps.length ? call(...coordinatorSteps[results.length]) : say("Coordinator finished");
+      if (user.startsWith("MARK-ENV"))
+        return results.length ? say("env done") : call("codemode", { code: `console.log(JSON.stringify(${where}))` });
       if (user === "MARK-NESTED")
         return results.length
           ? say("nested done")
@@ -138,6 +140,44 @@ await k.run(async () => {
       !coordinatorCache.startsWith(worktree),
     coordinator?.ok,
   );
+  const extraOf = (output) => /EXTRA=(\S*)/.exec(output ?? "")?.[1] ?? "";
+  k.check(
+    "C16 without workspaceCacheEnv a coordinator's bash has no extra cache variable",
+    extraOf(coordinator?.ok?.output) === "unset",
+    coordinator?.ok,
+  );
+  const envNamed = async (names) => {
+    try {
+      await k.updateSettings(id, { workspaceCacheEnv: names });
+      return "saved";
+    } catch (error) {
+      return String(error.message ?? error);
+    }
+  };
+  const refusals = await Promise.all([["PI_WORKSPACE_CACHE"], ["HOME"], ["PATH"], ["NODE_OPTIONS"], ["lower-case"]].map(envNamed));
+  k.check(
+    "C17 settings-update refuses host-owned and malformed names in workspaceCacheEnv",
+    refusals.every((text) => text !== "saved") && refusals.slice(0, 4).every((text) => /host/i.test(text)),
+    refusals,
+  );
+  k.check("C15 settings-update saves workspaceCacheEnv", (await envNamed(["MARI_VERIFY_OUTPUT_DIR"])) === "saved");
+  const envRun = async (project, marker) => {
+    await k.ask(project, marker);
+    return parse(k.toolResult("coordinator", marker))?.output ?? "";
+  };
+  const withEnv = await envRun(id, "MARK-ENVON");
+  k.check(
+    "C15 with workspaceCacheEnv a coordinator's bash has the variable equal to $PI_WORKSPACE_CACHE",
+    cacheOf(withEnv) === coordinatorCache && extraOf(withEnv) === coordinatorCache,
+    withEnv,
+  );
+  const otherProject = await k.createProject("Cache env elsewhere");
+  const elsewhere = await envRun(otherProject, "MARK-ENVOTHER");
+  k.check(
+    "C16 another project's coordinator bash has a cache but no extra variable",
+    cacheOf(elsewhere) !== "" && cacheOf(elsewhere) !== coordinatorCache && extraOf(elsewhere) === "unset",
+    elsewhere,
+  );
   k.check("N7 scripts get no models global", coordinator?.models === "undefined", coordinator);
   k.check(
     "N9 output past the budget keeps its full text in a file",
@@ -205,6 +245,18 @@ await k.run(async () => {
     "C3/C13 a worker's cache folder is its own, under the set cache root in the project's folder",
     new RegExp(`^${cacheRoot}/${id}/[0-9a-f-]{36}$`).test(cacheOf(worker?.at?.output)),
     worker?.at,
+  );
+  k.check(
+    "C15 a worker's bash in its own worktree has the variable equal to its own $PI_WORKSPACE_CACHE",
+    cacheOf(worker?.at?.output) !== coordinatorCache && extraOf(worker?.at?.output) === cacheOf(worker?.at?.output),
+    worker?.at,
+  );
+  k.check("C16 settings-update with null clears workspaceCacheEnv", (await envNamed(null)) === "saved");
+  const cleared = await envRun(id, "MARK-ENVOFF");
+  k.check(
+    "C16 after clearing, a coordinator's bash has no extra variable",
+    cacheOf(cleared) !== "" && extraOf(cleared) === "unset",
+    cleared,
   );
   k.check(
     "N4 a nested worker push to main is blocked by the Git policy",

@@ -4,7 +4,15 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cacheRootError, mcpEnvWithCache, sweepWorkspaceCaches, workspaceCacheDir, workspaceIntentFor } from "../src/workspace-cache.ts";
+import {
+  cacheEnv,
+  cacheEnvError,
+  cacheRootError,
+  mcpEnvWithCache,
+  sweepWorkspaceCaches,
+  workspaceCacheDir,
+  workspaceIntentFor,
+} from "../src/workspace-cache.ts";
 
 const project = "11111111-2222-4333-8444-555555555555",
   intent = "aaaaaaaa-bbbb-5ccc-addd-eeeeeeeeeeee",
@@ -40,6 +48,27 @@ assert.equal(workspaceIntentFor(receipts, "/owner/checkout"), undefined);
 const env = { XCODEBUILDMCP_DERIVED_DATA_PATH: "${PI_WORKSPACE_CACHE}/DerivedData", KEEP: "x" };
 assert.deepEqual(mcpEnvWithCache(env, "/c/1"), { XCODEBUILDMCP_DERIVED_DATA_PATH: "/c/1/DerivedData", KEEP: "x" });
 assert.deepEqual(mcpEnvWithCache(env, undefined), { KEEP: "x" });
+
+// Extra cache variables (C15-C17): each named variable gets the same path; none without a cache; host-owned and malformed names are refused.
+assert.deepEqual(cacheEnv("/c/1", ["MARI_VERIFY_OUTPUT_DIR"]), { PI_WORKSPACE_CACHE: "/c/1", MARI_VERIFY_OUTPUT_DIR: "/c/1" });
+assert.deepEqual(cacheEnv("/c/1", []), { PI_WORKSPACE_CACHE: "/c/1" });
+assert.deepEqual(cacheEnv(undefined, ["MARI_VERIFY_OUTPUT_DIR"]), {});
+assert.equal(cacheEnvError(["MARI_VERIFY_OUTPUT_DIR", "BUILD_CACHE"]), null);
+for (const bad of [
+  "PI_WORKSPACE_CACHE",
+  "PI_ANYTHING",
+  "HOME",
+  "PATH",
+  "TMPDIR",
+  "NODE_OPTIONS",
+  "NODE_X",
+  "DYLD_INSERT_LIBRARIES",
+  "LD_PRELOAD",
+])
+  assert.match(cacheEnvError([bad]) ?? "", /host/i, bad);
+for (const bad of ["lower", "1ABC", "A-B", "", "A".repeat(65)]) assert.match(cacheEnvError([bad]) ?? "", /name/i, bad);
+assert.match(cacheEnvError(Array.from({ length: 17 }, (_, i) => `V${i}`)) ?? "", /16/);
+assert.match(cacheEnvError(["A", "A"]) ?? "", /twice/i);
 
 // Sweep (C6-C8): only intent-named folders under the cache roots whose workspace is not allocated.
 const root = mkdtempSync(join(tmpdir(), "workspace-cache-unit-"));
