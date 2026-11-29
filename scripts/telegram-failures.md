@@ -199,3 +199,5 @@ Proof: `scripts/telegram-jobs-unit.mjs` and `scripts/telegram-media-unit.mjs` (r
 130. One oversized row (escaping makes it over a message) sends the whole table to the ratio cutter, which cuts a fitting row too. A row that does not fit beside the header is cut alone as text; the others stay whole under the header.
 131. The room kept free for the notice header in the first message was applied to every piece of a cut block, so a 993-row table needed three messages. Only the first piece keeps it.
 132. A placeholder that expands to an empty line turns the rest of a table into prose, whose escaping makes a table chunk longer than measured. A chunk that is over a message once prepared is cut again, by lines when the table cut makes no progress.
+133. A table with a header and no body rows that preparation turns into prose is dropped: the table cut returns nothing. It returns the table whole, which the line cutter then cuts.
+134. The smaller room of the first message stopped table splitting for every part when the header alone left no room there. Rows are cut against the full message; the first part may hold the header alone.

@@ -663,6 +663,21 @@ try {
     shaped.every((part) => part.markdown.length <= 32768),
     "a table that expansion turns into prose is measured as prepared",
   );
+  const bareTable = splitRich(`\uE0000\uE001||${"x".repeat(32758)}\n-|-|-`, { expand: (text) => text.replace(/\uE000\d+\uE001/g, "") });
+  assert.ok(
+    bareTable.length > 0 &&
+      bareTable.every((part) => part.markdown.length <= 32768) &&
+      bareTable
+        .map((part) => part.markdown)
+        .join("")
+        .includes("x".repeat(32758)),
+    "a table without rows is not dropped",
+  );
+  const roomy = splitRich(`| ${"h".repeat(32732)} |\n|-|\n| aaaaaa |\n| bbbbbb |\n| cccccc |`, { head: 40 });
+  assert.ok(
+    roomy.length === 4 && roomy.slice(1).every((part) => part.source.startsWith(`| ${"h".repeat(32732)} |\n|-|`)),
+    "rows beside a header that does not fit the first message keep the header",
+  );
   const tableRows = splitRich(`| h |\n|-|\n| ${"x".repeat(30000)} |\n| ${"x".repeat(5000)} |`);
   assert.ok(
     tableRows.length === 2 && tableRows[0].source.includes("x".repeat(30000)) && tableRows[1].source.startsWith("| h |\n|-|\n"),

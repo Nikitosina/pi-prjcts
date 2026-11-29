@@ -180,7 +180,7 @@ const size = (lines: string[]) => lines.join("\n").length;
 function cutTable(block: Block, weigh: (line: string) => number, lead: Room, rest: Room): Block[] | null {
   const [first, rule, ...rows] = block.lines,
     header = weigh(first) + weigh(rule) + 1;
-  if (header + 2 > Math.min(lead.chars, rest.chars)) return null;
+  if (header + 2 > rest.chars) return null;
   const out: Block[] = [];
   let current: string[] = [],
     length = header;
@@ -202,7 +202,7 @@ function cutTable(block: Block, weigh: (line: string) => number, lead: Room, res
     current.push(row);
     length += add;
   }
-  if (current.length) flush();
+  if (current.length || !out.length) flush();
   return out;
 }
 
