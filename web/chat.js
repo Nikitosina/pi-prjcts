@@ -2,7 +2,8 @@
 // Tool calls are compact rows; a finished turn folds runs of two or more rows into one group; reports link to the worker.
 import { HostError, uuid } from "./api.js";
 import { clip, clock, dur, esc, imagesHtml, markdown, oneLine } from "./format.js";
-import { FILE_ONLY_NOTE, PathSource, insertText, pathsFromTransfer } from "./path-drop.js";
+import { PathSource, insertText, pathsFromTransfer } from "./path-drop.js";
+import { mountAttachments, parseAttachments, sentFilesHtml } from "./attachments.js";
 import { chatArgs, emit, fail, on, stale, state, toast } from "./state.js";
 import { follower } from "./follow.js";
 import { PENDING_PREFIX, chatDraftKey, draftRevision, loadDraft, settleDraft, takeDraftIf, typeDraft, withDraft } from "./drafts.js";
@@ -30,6 +31,8 @@ export function mountChat(client, media, slash, memory) {
   const HANDLE_PREFIX = PENDING_PREFIX,
     LEGACY_HANDLES = "pi-pending-sends";
   const savedHandles = new Map(); // attempt id → the stored text of its handle
+  const validFile = (file) =>
+    typeof file?.id === "string" && typeof file.filename === "string" && typeof file.kind === "string" && Number.isFinite(file.size);
   function loadHandles() {
     const found = [];
     // The first version kept one list under one key; its handles move to their own keys before the list goes.
@@ -59,7 +62,8 @@ export function mountChat(client, media, slash, memory) {
           (item.draftRev === undefined || typeof item.draftRev === "string") &&
           (item.hostPrefix === undefined || typeof item.hostPrefix === "string") &&
           (item.refused === undefined || item.refused === true) &&
-          (item.attachments === undefined || (Array.isArray(item.attachments) && item.attachments.every((id) => typeof id === "string")))
+          (item.attachments === undefined || (Array.isArray(item.attachments) && item.attachments.every((id) => typeof id === "string"))) &&
+          (item.files === undefined || (Array.isArray(item.files) && item.files.every(validFile)))
         ) {
           savedHandles.set(item.id, localStorage.getItem(key));
           found.push({
@@ -69,6 +73,7 @@ export function mountChat(client, media, slash, memory) {
             text: item.text,
             ...(item.retryOf ? { retryOf: item.retryOf } : {}),
             ...(item.attachments ? { attachments: item.attachments } : {}),
+            ...(item.files ? { files: item.files } : {}),
             ...(item.draft !== undefined ? { draft: item.draft } : {}),
             ...(item.draftKey ? { draftKey: item.draftKey } : {}),
             ...(item.draftRev ? { draftRev: item.draftRev } : {}),
@@ -84,7 +89,7 @@ export function mountChat(client, media, slash, memory) {
     return found;
   }
   /** Stores the handle before anything is sent; false when the browser cannot keep it, and then nothing may be sent: a reload would lose the message without a trace. */
-  function rememberSend({ id, projectId, chatId, text, attachments, retryOf, draft, draftKey, draftRev, hostPrefix }) {
+  function rememberSend({ id, projectId, chatId, text, attachments, files, retryOf, draft, draftKey, draftRev, hostPrefix }) {
     const stored = JSON.stringify({
       id,
       projectId,
@@ -92,6 +97,7 @@ export function mountChat(client, media, slash, memory) {
       text,
       ...(retryOf ? { retryOf } : {}),
       ...(attachments ? { attachments } : {}),
+      ...(files ? { files } : {}),
       ...(draft !== undefined ? { draft } : {}),
       ...(draftKey ? { draftKey } : {}),
       ...(draftRev ? { draftRev } : {}),
@@ -258,8 +264,10 @@ export function mountChat(client, media, slash, memory) {
     if (composerKey && composerKey !== key) carets.set(composerKey, { text: input.value, caret: input.selectionStart });
     composerKey = key;
     showDraft(key);
+    attach.show(key);
     // The composer stays off until the first chat opens: input without a chat would have no draft to belong to.
     input.disabled = false;
+    attach.enable(true);
     older = [];
     olderGroups = null;
     follow.follow();
@@ -410,6 +418,7 @@ export function mountChat(client, media, slash, memory) {
     void withDraft(key, () => {
       if (pendingSends.includes(send) && loadDraft(key)?.text === original && inCurrentChat(send) && !input.value) {
         input.value = original;
+        if (send.files) attach.restore(key, send.files);
         grow();
       }
       renderFeed();
@@ -422,6 +431,8 @@ export function mountChat(client, media, slash, memory) {
   const NO_HANDLE_AGAIN =
     "This browser cannot keep a recovery copy of the message, so it was not sent again. The first attempt may have reached the host.";
   const DELIVERY = { sending: "Sending…", sent: "Sent", failed: "Not sent", unconfirmed: "Delivery not confirmed" };
+  /** The files of a send: those it was made with, else its bare upload ids (a Retry of a failed turn knows no names). */
+  const sendFiles = (send) => send.files ?? send.attachments?.map((id) => ({ id, filename: "Attachment", kind: "file", size: 0 }));
   function pendingHtml(send) {
     const back = inComposer(send);
     send.shownInComposer = back;
@@ -438,8 +449,8 @@ export function mountChat(client, media, slash, memory) {
         : "";
     const key = `${renderScope}pending:${send.id}`,
       hint = `<button type="button" class="msg-more" data-reveal="${esc(key)}" aria-expanded="${revealed.has(key)}">Show more ▾ · ${send.text.length.toLocaleString("en-US")} chars</button>`;
-    const sig = hash(`${send.state}|${send.error}|${back}`);
-    return `<section class="turn" data-key="p${esc(send.id)}" data-sig="${sig}"><article class="msg owner pending" data-delivery="${send.state}"><div class="msg-meta"><span class="who">You</span><span class="delivery">${DELIVERY[send.state]}</span></div><div class="bubble"><div class="msg-body" tabindex="-1">${markdown(send.text)}</div></div>${hint}${actions}</article></section>`;
+    const sig = hash(`${send.state}|${send.error}|${back}|${send.attachments?.join(",") ?? ""}`);
+    return `<section class="turn" data-key="p${esc(send.id)}" data-sig="${sig}"><article class="msg owner pending" data-delivery="${send.state}"><div class="msg-meta"><span class="who">You</span><span class="delivery">${DELIVERY[send.state]}</span></div><div class="bubble"><div class="msg-body" tabindex="-1">${markdown(send.text)}</div>${sentFilesHtml(sendFiles(send))}</div>${hint}${actions}</article></section>`;
   }
   /** Sends one pending message under its own request id (the host returns the job it already holds for a repeated id). A failure never sends again on its own. */
   async function deliver(send) {
@@ -628,14 +639,16 @@ export function mountChat(client, media, slash, memory) {
   }
   const approvalPattern = /^\[approval ([0-9a-f-]{36})\] The owner (approved|denied) "([^"]*)" \(([\w-]+)\)(, and it failed)?/;
   /** An owner bubble whose long text clamps (`measureMessage` marks the overflow) and is revealed for the rest of the chat visit by a click or the hint button. */
-  function ownerMessageHtml(message, className, who, text) {
+  function ownerMessageHtml(message, className, who, fullText) {
+    const { text, files } = who === "You" ? parseAttachments(fullText) : { text: fullText, files: [] },
+      sent = sentFilesHtml(files);
     const meta = `<div class="msg-meta"><span class="who">${who}</span>${who === "Earlier input" ? "" : `<time>${esc(clock(message.at))}</time>`}</div>`;
     if (message.entryId == null)
-      return `<article class="${className}">${meta}<div class="bubble">${chatMarkdown(text)}${imagesHtml(message.images)}</div></article>`;
+      return `<article class="${className}">${meta}<div class="bubble">${chatMarkdown(text)}${sent}${imagesHtml(message.images)}</div></article>`;
     const key = `${renderScope}msg:${message.entryId}`,
       open = revealed.has(key);
     const hint = `<button type="button" class="msg-more" data-reveal="${esc(key)}" aria-expanded="${open}">Show more ▾ · ${text.length.toLocaleString("en-US")} chars</button>`;
-    return `<article class="${className}">${meta}<div class="bubble"><div class="msg-body" tabindex="-1">${chatMarkdown(text)}</div>${imagesHtml(message.images)}</div>${hint}</article>`;
+    return `<article class="${className}">${meta}<div class="bubble"><div class="msg-body" tabindex="-1">${chatMarkdown(text)}</div>${sent}${imagesHtml(message.images)}</div>${hint}</article>`;
   }
   function inputHtml(message, who = "Coordinator") {
     const text = message.text ?? "";
@@ -932,16 +945,55 @@ export function mountChat(client, media, slash, memory) {
     takePaths(event, event.dataTransfer, false);
   });
   input.addEventListener("paste", (event) => takePaths(event, event.clipboardData, true));
-  /** A dropped or pasted file URL becomes its plain path in the draft; a bare File gets the Copy as Pathname hint; other content takes the browser's way. */
+
+  // Files go to the draft's tray: dropped anywhere on the chat, pasted into the composer, or picked with the paperclip.
+  const attach = mountAttachments({ client, form, scope: () => ({ key: composerKey ?? currentKey(), project: state.projectId }) });
+  const chatView = document.querySelector("#chat-view"),
+    zone = chatView.querySelector(".drop-zone");
+  let zoneTimer = 0;
+  const showZone = (on) => {
+    clearTimeout(zoneTimer);
+    zone.dataset.active = on ? "1" : "0";
+  };
+  const carriesFiles = (event) => event.dataTransfer?.types.includes("Files");
+  for (const type of ["dragenter", "dragover"])
+    chatView.addEventListener(type, (event) => {
+      if (!carriesFiles(event)) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = input.disabled ? "none" : "copy";
+      showZone(!input.disabled);
+    });
+  // A leave fires between children too, so the zone closes a moment later unless the next dragover opens it again.
+  chatView.addEventListener("dragleave", () => {
+    clearTimeout(zoneTimer);
+    zoneTimer = setTimeout(() => showZone(false), 80);
+  });
+  chatView.addEventListener("drop", (event) => {
+    showZone(false);
+    if (!event.defaultPrevented && carriesFiles(event)) takeFiles(event, event.dataTransfer);
+  });
+  for (const type of ["dragend", "drop"]) window.addEventListener(type, () => showZone(false), true);
+  /** The Files of a drop or paste become attachments of the open chat's draft. */
+  function takeFiles(event, transfer) {
+    event.preventDefault();
+    if (input.disabled || !state.projectId) return;
+    attach.add([...transfer.files]);
+  }
+  /** A dropped or pasted File is attached; a file URL becomes its plain path in the draft; other content takes the browser's way. */
   function takePaths(event, transfer, replaceSelection) {
     const { source, paths } = pathsFromTransfer(transfer);
+    if (source === PathSource.Files) {
+      // Cells copied from a spreadsheet carry a picture next to their text: the text is what was meant, unless it is only the file's name.
+      const words = replaceSelection ? transfer.getData("text/plain").trim() : "";
+      if (words && ![...transfer.files].some((file) => file.name === words)) return;
+      return takeFiles(event, transfer);
+    }
     if (!client.local && (source !== PathSource.None || (!replaceSelection && transfer?.getData("text/plain").trim().startsWith("/")))) {
       event.preventDefault();
       return toast("Local paths cannot be attached to a remote project.", { error: true });
     }
     if (source === PathSource.None) return;
     event.preventDefault();
-    if (source === PathSource.FileOnly) return toast(FILE_ONLY_NOTE, { error: true, ms: 12000 });
     if (!insertText(input, paths.join("\n"), { replaceSelection })) toast("That path would make the message too long.", { error: true });
   }
   input.addEventListener("keydown", (event) => {
@@ -953,19 +1005,22 @@ export function mountChat(client, media, slash, memory) {
   });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    const text = input.value.trim();
-    if (!text || !state.projectId) return;
+    const typed = input.value.trim();
+    if ((!typed && !attach.has()) || !state.projectId) return;
+    const slash = typed ? slashCommand(typed) : null;
+    // The reason is on screen under the chips; the draft stays as it is.
+    if (!slash && attach.blocked()) return;
     const gen = state.generation,
       { projectId, chatId } = state,
       hostPrefix = client.storagePrefix,
       raw = input.value,
-      draftKey = composerKey ?? currentKey();
+      draftKey = composerKey ?? currentKey(),
+      files = slash ? [] : attach.take();
     input.value = "";
     grow();
     follow.follow();
     // Asked now, so the answer is the stored draft right after this tab's earlier inputs.
     const revision = draftRevision(draftKey, raw);
-    const slash = slashCommand(text);
     if (slash) {
       try {
         await slash.command.run(slash.argument);
@@ -979,14 +1034,16 @@ export function mountChat(client, media, slash, memory) {
     }
     // The handle carries the revision before anything is sent, so a reload can still settle the draft.
     const draftRev = await revision;
+    const text = typed || `See the attached ${files.length === 1 ? "file" : "files"}.`;
     const send = {
       id: uuid(),
       projectId,
       chatId,
       text,
-      draft: raw,
+      // Files alone leave no draft text to settle or restore.
+      ...(typed ? { draft: raw, ...(draftRev ? { draftRev } : {}) } : {}),
       draftKey,
-      ...(draftRev ? { draftRev } : {}),
+      ...(files.length ? { attachments: files.map((file) => file.id), files } : {}),
       hostPrefix,
       state: "sending",
       error: "",
@@ -996,6 +1053,7 @@ export function mountChat(client, media, slash, memory) {
     if (!rememberSend(send)) {
       // Nothing is sent without a handle that survives a reload: the text stays where the owner typed it.
       if (!input.value && (composerKey ?? currentKey()) === draftKey) input.value = raw;
+      attach.restore(draftKey, files);
       grow();
       toast(NO_HANDLE, { error: true, ms: 8000 });
       return;

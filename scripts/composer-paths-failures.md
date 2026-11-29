@@ -17,3 +17,25 @@ Verify through a private host, fake model, headless Chrome. Chrome cannot be giv
 - P13 A relative `file:` text (`file:notes.txt`) or an encoded slash (`%2F`) is turned into a path the source did not name.
 - P14 A File next to an absolute path in `text/plain` is treated as name-only, so the supplied path is lost.
 - P15 A `#` line in plain text is dropped as a URI-list comment.
+
+# Composer: file attachments (paperclip, drop, paste): failure modes (recorded before implementation)
+
+A dropped or pasted File is an upload (`POST /upload?project=`), not a path. A `file:` URL text with no File still becomes a plain path (P1-P15 above, except where a File is present: A1). The Host agent composer has no project, so it takes no attachments (A12).
+
+- A1 A transfer that carries a File still inserts a path or shows the old "Copy as Pathname" note instead of attaching the File (a File next to a `file:` URL or a basename in `text/plain` included).
+- A2 The paperclip is missing, is not a focusable button, does not open a multi-file picker, or the picker adds only the first file. Picking the same file twice in a row does nothing because the input kept its value.
+- A3 Dragging files over the chat shows no drop zone, or the zone stays after a drop, a leave, a cancelled drag or Esc; a drag of plain text lights it up.
+- A4 A drop outside the textarea (on the zone) is not handled and the browser navigates to the file, losing the page.
+- A5 A paste of an image or file attaches nothing, or also pastes its file name as text next to the chip. A paste of plain text stops using the browser's default.
+- A6 A chip lacks the file name, kind, size or a remove button; an image chip has no thumbnail; the upload shows no progress; the remove button is not reachable or operable by keyboard; the chip text overflows a 390 px screen.
+- A7 A refused file (unsupported type, over 20 MiB, empty, more than 10 files, host refusal) is silent, loses the draft text, blocks the other files of the same drop, or the error does not name the supported types and the limit. A file over 20 MiB is still sent to the host.
+- A8 Send works while an upload is in progress (the message goes without the file), or is blocked with no visible reason, or stays blocked after the upload failed or was removed.
+- A9 A sent message with no text but with attachments is refused or sent with an empty bubble; attachments of a refused message are lost instead of coming back with the restored text, or are sent twice.
+- A10 The sent owner message shows the raw `[Attached files: …]` block instead of chips; an image has no thumbnail or does not open the full image; a file chip does not open or download the upload; a deleted upload breaks the bubble; a file name with markup or `·` breaks the parse or injects HTML.
+- A11 Pending send, Retry and a reload drop the attachments: Retry sends a different attachment list than the first attempt, so the host refuses the repeated request id.
+- A12 The Host agent composer shows a paperclip, uploads to a project it has none of, or a drop on it navigates the page without telling why.
+- A13 Attached-but-unsent files vanish or move to another chat on a chat switch; an upload that finishes after the switch lands in the chat now open instead of the chat it was started in.
+- A14 A remote project uploads to the local host, or the upload through the relay tunnel fails because the body is not a chunkable body.
+- A15 File contents are read into the page (`FileReader`, `text()`) for anything but the upload body or an image preview URL.
+
+Draft rule (settled): the files of an unsent composer belong to the chat's draft for the page's lifetime. Switching chats keeps them; a reload drops the chips (the uploads stay in the project's uploads). Contents never go into the localStorage draft.

@@ -121,6 +121,37 @@ try {
         await page.waitFor(`document.querySelector('#feed').innerText.includes("ACK turn card MARK-D28")`, "retry answered");
       });
 
+      // A14: a file dropped on a remote chat is uploaded through the tunnel to the remote host, sent with the message, and shown from there.
+      await guarded("remote attachment", async () => {
+        const names = (kit) =>
+          kit.rpc({ action: "upload-list", id: kit === remote ? remoteProject : localProject }).then((list) => list.map((u) => u.filename));
+        await openProject(hostId, "Remote drafts", "seed remote");
+        await q(`(() => { const dt = new DataTransfer(); dt.items.add(new File(["over the relay"], "relay note.txt", { type: "text/plain" }));
+          document.querySelector('#composer').dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true })); })()`);
+        await page.waitFor(
+          `document.querySelectorAll('#attach-tray .attach-chip[data-state="ready"]').length === 1`,
+          "A14 chip ready over the tunnel",
+        );
+        check(
+          "A14 the upload is on the remote host and not on the local one",
+          (await names(remote)).includes("relay note.txt") && !(await names(local)).includes("relay note.txt"),
+          { remote: await names(remote), local: await names(local) },
+        );
+        await q(
+          `(() => { const box = document.querySelector('#composer-input'); box.value = "see relay"; box.dispatchEvent(new Event("input")); document.querySelector('#composer').requestSubmit(); })()`,
+        );
+        await page.waitFor(
+          `[...document.querySelectorAll('#feed .msg.owner .file-chip')].some((n) => n.innerText.includes("relay note.txt"))`,
+          "A14 the sent message shows the file",
+        );
+        const href =
+          await q(`(async () => { const chip = [...document.querySelectorAll('#feed .msg.owner .file-chip')].at(-1); const made = [];
+          const real = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { made.push(this.download); };
+          chip.click(); for (let i = 0; i < 60 && !made.length; i++) await new Promise((r) => setTimeout(r, 50)); HTMLAnchorElement.prototype.click = real; return made; })()`);
+        check("A14 the file chip downloads from the remote host", href[0] === "relay note.txt", href);
+        await page.waitFor(`document.querySelector('#feed').innerText.includes("ACK see relay")`, "A14 remote answered");
+      });
+
       // D22: Forget host removes that host's drafts only.
       await guarded("forget", async () => {
         await plantHandles();

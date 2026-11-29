@@ -153,12 +153,13 @@ function routed(id) {
   return (typeof id === "string" && hostOf(id, state.host)) || state.host || localHost;
 }
 const pathProject = (path) =>
-  new URL(path, location.origin).searchParams.get("project") ?? /^\/artifacts\/([^/]+)\//.exec(path)?.[1] ?? undefined;
+  new URL(path, location.origin).searchParams.get("project") ?? /^\/(?:artifacts|uploads)\/([^/]+)\//.exec(path)?.[1] ?? undefined;
 /** The client of project views. A project id in the input or path picks its host; anything else goes to the selected project's host. */
 export const projectHost = {
   call: (action, input, signal) => routed(input?.projectId ?? input?.id).call(action, input, signal),
   stream: (path, onFrame, onState) => routed(pathProject(path)).stream(path, onFrame, onState),
   url: (path, options) => routed(pathProject(path)).url(path, options),
+  upload: (projectId, file, options) => routed(projectId).upload(projectId, file, options),
   authorizedFetch: (path, init) => routed(pathProject(path)).authorizedFetch(path, init),
   /** The client of the host with storage prefix `prefix`, or null once that host is forgotten: a send names its owner, whatever host is selected
    * when it is retried. */
