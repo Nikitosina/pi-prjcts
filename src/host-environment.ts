@@ -115,8 +115,8 @@ export async function importHostShellEnvironment(): Promise<{ exportedCount: num
 export function reservedAgentVariable(name: string): boolean {
   return (
     hostOwned(name) ||
-    /^(PI_|NODE_|DYLD_|LD_)/.test(name) ||
-    ["PATH", "SHELL", "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "GIT_DIR", "GIT_WORK_TREE"].includes(name)
+    /^(PI_|NODE_|DYLD_|LD_|BASH|ZSH)/.test(name) ||
+    ["PATH", "SHELL", "IFS", "ENV", "ZDOTDIR", "GIT_DIR", "GIT_WORK_TREE", "UID", "EUID", "PPID", "HOSTNAME", "OSTYPE"].includes(name)
   );
 }
 

@@ -53,6 +53,7 @@ assert.deepEqual(mcpEnvWithCache(env, undefined), { KEEP: "x" });
 assert.deepEqual(cacheEnv("/c/1", ["MARI_VERIFY_OUTPUT_DIR"]), { PI_WORKSPACE_CACHE: "/c/1", MARI_VERIFY_OUTPUT_DIR: "/c/1" });
 assert.deepEqual(cacheEnv("/c/1", []), { PI_WORKSPACE_CACHE: "/c/1" });
 assert.deepEqual(cacheEnv(undefined, ["MARI_VERIFY_OUTPUT_DIR"]), {});
+assert.deepEqual(cacheEnv("/c/1", ["PATH", "HOME", "bad-name"]), { PI_WORKSPACE_CACHE: "/c/1" });
 assert.equal(cacheEnvError(["MARI_VERIFY_OUTPUT_DIR", "BUILD_CACHE"]), null);
 for (const bad of [
   "PI_WORKSPACE_CACHE",
@@ -64,6 +65,8 @@ for (const bad of [
   "NODE_X",
   "DYLD_INSERT_LIBRARIES",
   "LD_PRELOAD",
+  "BASH_VERSION",
+  "UID",
 ])
   assert.match(cacheEnvError([bad]) ?? "", /host/i, bad);
 for (const bad of ["lower", "1ABC", "A-B", "", "A".repeat(65)]) assert.match(cacheEnvError([bad]) ?? "", /name/i, bad);

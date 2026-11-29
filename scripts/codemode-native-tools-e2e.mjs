@@ -94,6 +94,7 @@ console.log(JSON.stringify({ direct, state: gate.state, action: gate.action }));
     if (user.includes("WORKER-SLEEP")) return once(scripts.sleeper());
   },
 });
+delete k.hostEnv.MARI_VERIFY_OUTPUT_DIR;
 owner = k.workspace;
 root = k.root;
 await k.run(async () => {

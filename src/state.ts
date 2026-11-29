@@ -60,8 +60,13 @@ export const DEFAULT_REVIEW_RECHECKS = 2;
 /** Review budget: one full review, then at most `rechecks` re-checks of the fix diff and the open findings (enforced at the worker's subagent tool). */
 export const ReviewSettings = Type.Object({ rechecks: Type.Integer({ minimum: 0, maximum: 5 }) }, { additionalProperties: false });
 export type ReviewSettings = Static<typeof ReviewSettings>;
-/** Names are checked by cacheEnvError (src/workspace-cache.ts) when saved. */
-const WorkspaceCacheEnv = Type.Array(Type.String({ maxLength: 64 }), { maxItems: 64 });
+export const WORKSPACE_CACHE_ENV_NAME = "^[A-Z_][A-Z0-9_]{0,63}$";
+export const WORKSPACE_CACHE_ENV_LIMIT = 16;
+/** Reserved names are refused by cacheEnvError (src/workspace-cache.ts) when saved and skipped when applied. */
+const WorkspaceCacheEnv = Type.Array(Type.String({ pattern: WORKSPACE_CACHE_ENV_NAME }), {
+  maxItems: WORKSPACE_CACHE_ENV_LIMIT,
+  uniqueItems: true,
+});
 /** Per-project context/compaction settings; absent fields use the model catalog window and pi-durable's default policy. */
 export const ContextSettings = Type.Object(
   {

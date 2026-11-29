@@ -4,6 +4,7 @@ import type { Conversation } from "@earendil-works/pi-durable";
 import { workspaceReceipts } from "./workspace-isolation.ts";
 import { removePaths } from "./workspace-cleanup.ts";
 import { reservedAgentVariable } from "./host-environment.ts";
+import { WORKSPACE_CACHE_ENV_LIMIT, WORKSPACE_CACHE_ENV_NAME } from "./state.ts";
 
 /** Workspace cache folders (scripts/workspace-cache-failures.md): one per workspace, outside its worktree, for build caches, test
  * results, browser profiles and logs. The host names it in `$PI_WORKSPACE_CACHE` and removes it once the workspace is gone. */
@@ -28,11 +29,10 @@ export function workspaceIntentFor(workspaces: readonly { intentId: string; work
   return workspaces.find((item) => cwd === item.workspacePath || cwd.startsWith(item.workspacePath + sep))?.intentId;
 }
 
-const CACHE_ENV_NAME = /^[A-Z_][A-Z0-9_]{0,63}$/;
-export const CACHE_ENV_LIMIT = 16;
+const CACHE_ENV_NAME = new RegExp(WORKSPACE_CACHE_ENV_NAME);
 /** Why a project's `workspaceCacheEnv` cannot be saved, or null. */
 export function cacheEnvError(names: readonly string[]): string | null {
-  if (names.length > CACHE_ENV_LIMIT) return `At most ${CACHE_ENV_LIMIT} workspace cache variables`;
+  if (names.length > WORKSPACE_CACHE_ENV_LIMIT) return `At most ${WORKSPACE_CACHE_ENV_LIMIT} workspace cache variables`;
   if (new Set(names).size !== names.length) return "A workspace cache variable is named twice";
   const malformed = names.find((name) => !CACHE_ENV_NAME.test(name));
   if (malformed !== undefined) return `Invalid workspace cache variable name: ${JSON.stringify(malformed)}`;
@@ -41,7 +41,10 @@ export function cacheEnvError(names: readonly string[]): string | null {
 }
 /** The cache variables of one command: $PI_WORKSPACE_CACHE and the project's extra names, all the same path; none without a cache. */
 export function cacheEnv(cache: string | undefined, names: readonly string[]): Record<string, string> {
-  return cache === undefined ? {} : Object.fromEntries([CACHE_VARIABLE, ...names].map((name) => [name, cache]));
+  if (cache === undefined) return {};
+  // A hand-edited project file must not override the host's own variables either.
+  const extra = names.filter((name) => CACHE_ENV_NAME.test(name) && !reservedAgentVariable(name));
+  return Object.fromEntries([CACHE_VARIABLE, ...extra].map((name) => [name, cache]));
 }
 
 /** An MCP server's env for one caller: the placeholder becomes its cache; without one, entries that use it are left out. */
