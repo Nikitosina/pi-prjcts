@@ -1,10 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { closeSync, lstatSync, mkdirSync, readFile, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { artifactRef, ensureArtifactDir, readArtifactBytes, stableUuid } from "./artifacts.ts";
+import { promisify } from "node:util";
+import { artifactRef, attachmentMetaPath, ensureArtifactDir, openArtifact, readAttachmentMeta, stableUuid } from "./artifacts.ts";
 import { modelCopy } from "./binary-results.ts";
 import { Id, parse } from "./state.ts";
-import { detectUpload, UPLOAD_MAX_BYTES, validUploadName, type ImagePart, type UploadRecord } from "./uploads.ts";
+import {
+  detectUpload,
+  listUploads,
+  UPLOAD_MAX_BYTES,
+  uploadModelCopy,
+  validUploadName,
+  type ImagePart,
+  type UploadRecord,
+} from "./uploads.ts";
 
 /** Owner files attached in a chat's composer live in that chat's artifacts folder (`attachments/<id>/<file name>`), not among the project's uploads. */
 const FOLDER = "attachments";
@@ -23,6 +32,32 @@ export type AttachedImage = { id: string; label?: string; part: ImagePart };
 export const ATTACHMENT_HEADER = "[Attached files: ";
 const relative = (id: string, filename: string) => `${FOLDER}/${id}/${filename}`;
 
+/** `attachments` or `attachments/<id>` below the scope, every folder on the way a real directory (never a link); null when absent and not created. */
+function realFolder(controlRoot: string, scope: string, id: string | undefined, create: boolean): string | null {
+  let path = ensureArtifactDir(controlRoot, scope);
+  for (const name of id ? [FOLDER, id] : [FOLDER]) {
+    path = join(path, name);
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) {
+      if (!create) return null;
+      mkdirSync(path, { mode: 0o700 });
+    } else if (!stat.isDirectory()) throw new Error("Attachment folder is not a real directory (symlink refused)");
+  }
+  return path;
+}
+/** Size of a regular file, null when absent; a link or special file is refused. */
+function regularSize(path: string): number | null {
+  const stat = lstatSync(path, { throwIfNoEntry: false });
+  if (!stat) return null;
+  if (!stat.isFile()) throw new Error("Attachment is not a regular file (symlink refused)");
+  return stat.size;
+}
+function place(folder: string, path: string, bytes: Buffer) {
+  const stage = join(folder, `.stage-${randomUUID()}`);
+  writeFileSync(stage, bytes, { mode: 0o600, flag: "wx" });
+  renameSync(stage, path);
+}
+
 /** The ID names the file name and bytes, so the same file attached twice is one attachment. */
 export function saveAttachment(controlRoot: string, scope: string, input: { filename: string; bytes: Buffer }): AttachmentRecord {
   const filename = validUploadName(input.filename),
@@ -32,69 +67,97 @@ export function saveAttachment(controlRoot: string, scope: string, input: { file
   const { kind, mime } = detectUpload(bytes),
     id = stableUuid(`${filename}\0${createHash("sha256").update(bytes).digest("hex")}`),
     record = { id, filename, kind, mime, size: bytes.length, ref: artifactRef(scope, relative(id, filename)) };
-  const dir = join(ensureArtifactDir(controlRoot, scope), FOLDER, id),
-    path = join(dir, filename);
-  if (existsSync(path)) return record;
-  mkdirSync(dir, { recursive: true, mode: 0o700 });
-  const temp = `${path}.${randomUUID()}.tmp`;
-  writeFileSync(temp, bytes, { mode: 0o600, flag: "wx" });
-  renameSync(temp, path);
+  const folder = realFolder(controlRoot, scope, undefined, true)!,
+    idDir = realFolder(controlRoot, scope, id, true)!,
+    path = join(idDir, filename),
+    metaPath = join(folder, `${id}.meta`);
+  if (regularSize(path) === null) place(folder, path, bytes);
+  if (regularSize(metaPath) === null) place(folder, metaPath, Buffer.from(JSON.stringify({ filename, kind, mime })));
   return record;
 }
 
-function fileName(controlRoot: string, scope: string, id: string): string | null {
+type Located = { filename: string; kind: AttachmentKind; mime: string; size: number };
+function locate(controlRoot: string, scope: string, id: string): Located | null {
   parse(Id, id);
   try {
-    const [name] = readdirSync(join(controlRoot, "artifacts", scope, FOLDER, id)).filter((item) => !item.endsWith(".tmp"));
-    return name ?? null;
+    const idDir = realFolder(controlRoot, scope, id, false);
+    const meta = idDir && readAttachmentMeta(join(controlRoot, "artifacts", scope), id);
+    if (!idDir || !meta) return null;
+    const size = regularSize(join(idDir, validUploadName(meta.filename)));
+    return size === null ? null : { ...meta, size };
   } catch {
     return null;
   }
 }
 
 /** Whether the chat's folder holds this attachment. */
-export const attachmentExists = (controlRoot: string, scope: string, id: string) => fileName(controlRoot, scope, id) !== null;
+export const attachmentExists = (controlRoot: string, scope: string, id: string) => locate(controlRoot, scope, id) !== null;
 
+/** Removes the file, its record and the id folder only; a link anywhere on the way refuses the delete. */
 export function deleteAttachment(controlRoot: string, scope: string, id: string): void {
   parse(Id, id);
-  rmSync(join(controlRoot, "artifacts", scope, FOLDER, id), { recursive: true, force: true });
+  const idDir = realFolder(controlRoot, scope, id, false);
+  if (!idDir) return;
+  const meta = readAttachmentMeta(join(controlRoot, "artifacts", scope), id);
+  if (meta) {
+    const file = join(idDir, validUploadName(meta.filename));
+    if (regularSize(file) !== null) unlinkSync(file);
+  }
+  const metaPath = join(controlRoot, "artifacts", scope, attachmentMetaPath(id));
+  if (regularSize(metaPath) !== null) unlinkSync(metaPath);
+  rmdirSync(idDir);
 }
 
-type Found = {
+type Described = {
   id: string;
-  filename: string;
-  kind: AttachmentKind;
-  mime: string;
-  size: number;
-  ref: string;
-  bytes: Buffer;
+  /** Absent when the file is gone. */
+  filename?: string;
+  kind?: AttachmentKind;
+  mime?: string;
+  size?: number;
+  /** `artifact:` ref, or `upload <id>` for a project upload named by a job queued before attachments moved to artifacts. */
+  ref?: string;
+  legacy?: boolean;
   number?: number;
 };
-type Described = Found | { id: string; filename?: undefined };
-const isFound = (item: Described): item is Found => item.filename !== undefined;
 
 function describe(controlRoot: string, scope: string, ids: readonly string[]): Described[] {
+  const uploads = new Map(listUploads(controlRoot).map((record) => [record.id, record]));
   const items = ids.map((id): Described => {
-    const filename = fileName(controlRoot, scope, id);
-    if (!filename) return { id };
-    try {
-      const { bytes } = readArtifactBytes(controlRoot, scope, relative(id, filename), UPLOAD_MAX_BYTES);
-      return { id, filename, ...detectUpload(bytes), size: bytes.length, ref: artifactRef(scope, relative(id, filename)), bytes };
-    } catch {
-      return { id };
-    }
+    const found = locate(controlRoot, scope, id);
+    if (found) return { id, ...found, ref: artifactRef(scope, relative(id, found.filename)) };
+    const old = uploads.get(id);
+    return old ? { id, filename: old.filename, kind: old.kind, mime: old.mime, size: old.size, ref: `upload ${id}`, legacy: true } : { id };
   });
-  const images = items.filter((item): item is Found => isFound(item) && item.kind === "image");
+  const images = items.filter((item) => item.kind === "image" && !item.legacy);
   if (images.length > 1) images.forEach((item, index) => (item.number = index + 1));
   return items;
 }
 
-async function copyOf(item: Described): Promise<ImagePart | null> {
-  if (!isFound(item) || item.kind !== "image") return null;
-  const copy = await modelCopy(item.bytes, item.mime);
-  return copy ? { type: "image", data: copy.data, mimeType: copy.mimeType } : null;
+/** Reads one image file asynchronously and reduces it; only called for images that go to the model. */
+async function copyOf(controlRoot: string, scope: string, item: Described): Promise<ImagePart | null> {
+  if (item.kind !== "image") return null;
+  if (item.legacy) return uploadModelCopy(controlRoot, item.id);
+  try {
+    const opened = openArtifact(controlRoot, scope, relative(item.id, item.filename!));
+    try {
+      if (opened.size > UPLOAD_MAX_BYTES) return null;
+      const copy = await modelCopy(await promisify(readFile)(opened.fd), item.mime!);
+      return copy ? { type: "image", data: copy.data, mimeType: copy.mimeType } : null;
+    } finally {
+      closeSync(opened.fd);
+    }
+  } catch {
+    return null;
+  }
 }
-const label = (item: Described) => (isFound(item) && item.number ? `Image ${item.number}` : undefined);
+const label = (item: Described) => (item.number ? `Image ${item.number}` : undefined);
+
+/** The owner's own text of a message, without the block the host appended. */
+export function ownerText(text: string): string {
+  const at = text.lastIndexOf(`\n\n${ATTACHMENT_HEADER}`);
+  return at < 0 ? text : text.slice(0, at);
+}
 
 /** The text parts the model gets: the message, then each reduced image copy, behind its "Image N" label when the message has several images. */
 export function modelParts(content: string, images: readonly AttachedImage[]) {
@@ -120,14 +183,16 @@ export async function attachmentMessage(
   const lines: string[] = [];
   for (const item of items) {
     // A deleted file stays named, not fatal; `message` validates the IDs up front.
-    if (!isFound(item)) {
+    if (!item.filename) {
       lines.push(`- deleted attachment ${item.id}`);
       continue;
     }
-    const copy = acceptsImages ? await copyOf(item) : null;
+    const copy = acceptsImages ? await copyOf(controlRoot, scope, item) : null;
     if (copy) images.push({ id: item.id, label: label(item), part: copy });
     lines.push(
-      `- ${label(item) ? `${label(item)} · ` : ""}${item.kind} · ${item.size} bytes${copy ? " · reduced copy attached" : ""} · ${item.ref}`,
+      item.legacy
+        ? `- ${item.filename} · ${item.kind} · ${item.size} bytes · ${item.ref}${copy ? " · image attached (reduced copy)" : ""}`
+        : `- ${label(item) ? `${label(item)} · ` : ""}${item.kind} · ${item.size} bytes${copy ? " · reduced copy attached" : ""} · ${item.ref}`,
     );
   }
   const folder = join(controlRoot, "artifacts", scope);
@@ -147,7 +212,7 @@ export async function attachmentImageCopies(
   const images: AttachedImage[] = [];
   for (const item of describe(controlRoot, scope, ids)) {
     if (only && !only.includes(item.id)) continue;
-    const copy = await copyOf(item);
+    const copy = await copyOf(controlRoot, scope, item);
     if (copy) images.push({ id: item.id, label: label(item), part: copy });
   }
   return images;

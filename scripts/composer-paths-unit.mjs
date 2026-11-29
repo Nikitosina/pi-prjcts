@@ -2,12 +2,21 @@
 import assert from "node:assert/strict";
 import { PathSource, pathsFromTransfer } from "../web/path-drop.js";
 import { MAX_FILES, imageNumbers, parseAttachments, refusalFor, sentFilesHtml } from "../web/attachments.js";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { deflateSync } from "node:zlib";
-import { attachmentImageCopies, attachmentMessage, deleteAttachment, modelParts, saveAttachment } from "../src/chat-attachments.ts";
-import { chatArtifactScope, listArtifacts } from "../src/artifacts.ts";
+import {
+  attachmentExists,
+  attachmentImageCopies,
+  attachmentMessage,
+  deleteAttachment,
+  modelParts,
+  saveAttachment,
+} from "../src/chat-attachments.ts";
+import { chatArtifactScope, listArtifacts, openArtifact } from "../src/artifacts.ts";
+import { saveUpload } from "../src/uploads.ts";
+import { searchProject } from "../src/knowledge-search.ts";
 
 const [A, B, C, D, SCOPE] = ["1", "2", "3", "4", "5"].map(
   (n) => `${n.repeat(8)}-${n.repeat(4)}-${n.repeat(4)}-${n.repeat(4)}-${n.repeat(12)}`,
@@ -76,6 +85,88 @@ const hostCases = [
         assert.equal(listArtifacts(root, scope).files.length, 1, "S4 a refused file is never stored");
         deleteAttachment(root, scope, record.id);
         assert.equal(listArtifacts(root, scope).files.length, 0);
+      }),
+  ],
+  [
+    "R1 a symlink below the scope refuses a save and a delete and nothing outside the chat's folder is written or removed",
+    () =>
+      withHome(async (root, scope) => {
+        const outside = mkdtempSync(join(tmpdir(), "outside-")),
+          victim = join(outside, "victim.txt");
+        writeFileSync(victim, "keep");
+        const folder = join(root, "artifacts", scope, "attachments");
+        mkdirSync(join(root, "artifacts", scope), { recursive: true });
+        symlinkSync(outside, folder);
+        assert.throws(() => saveAttachment(root, scope, { filename: "a.txt", bytes: Buffer.from("x") }), /symlink|real/i);
+        assert.deepEqual(readdirSync(outside), ["victim.txt"], "R1 nothing written through the link");
+        rmSync(folder);
+        const record = saveAttachment(root, scope, { filename: "a.txt", bytes: Buffer.from("x") });
+        const idDir = join(folder, record.id);
+        rmSync(idDir, { recursive: true });
+        symlinkSync(outside, idDir);
+        assert.throws(() => deleteAttachment(root, scope, record.id), /symlink|real/i);
+        assert.equal(readFileSync(victim, "utf8"), "keep");
+        assert.equal(attachmentExists(root, scope, record.id), false, "R1 a linked folder is no attachment");
+        rmSync(idDir);
+        const again = saveAttachment(root, scope, { filename: "a.txt", bytes: Buffer.from("x") });
+        const file = join(folder, again.id, "a.txt");
+        rmSync(file);
+        symlinkSync(victim, file);
+        assert.throws(() => saveAttachment(root, scope, { filename: "a.txt", bytes: Buffer.from("x") }), /regular|symlink/i);
+        assert.throws(() => deleteAttachment(root, scope, again.id), /regular|symlink/i);
+        assert.equal(readFileSync(victim, "utf8"), "keep");
+        rmSync(outside, { recursive: true });
+      }),
+  ],
+  [
+    "R5/R7/R8 kind and MIME are stored; notes.tmp and a 240-character name work; text files are not read on send",
+    () =>
+      withHome(async (root, scope) => {
+        const tmp = saveAttachment(root, scope, { filename: "notes.tmp", bytes: Buffer.from("scratch") }),
+          long = saveAttachment(root, scope, { filename: `${"n".repeat(236)}.txt`, bytes: Buffer.from("long") }),
+          bare = saveAttachment(root, scope, { filename: "photo", bytes: png(40, 30) }),
+          ts = saveAttachment(root, scope, { filename: "main.ts", bytes: Buffer.from("export {}") });
+        for (const record of [tmp, long, bare, ts]) assert.equal(attachmentExists(root, scope, record.id), true, record.ref);
+        assert.equal(openArtifact(root, scope, `attachments/${bare.id}/photo`).kind, "image");
+        assert.equal(openArtifact(root, scope, `attachments/${bare.id}/photo`).mime, "image/png");
+        assert.equal(openArtifact(root, scope, `attachments/${ts.id}/main.ts`).kind, "text");
+        assert.equal(listArtifacts(root, scope).files.find((file) => file.path === `attachments/${bare.id}/photo`)?.kind, "image");
+        assert.ok(!listArtifacts(root, scope).files.some((file) => file.path.endsWith(".meta")), "the record is not a listed artifact");
+        const { content, images } = await attachmentMessage(root, scope, "see", [tmp.id, bare.id], true);
+        assert.match(content, /notes\.tmp/);
+        assert.equal(images.length, 1);
+        rmSync(join(root, "artifacts", scope, "attachments", tmp.id, "notes.tmp"));
+        const gone = await attachmentMessage(root, scope, "see", [tmp.id], true);
+        assert.match(gone.content, /deleted attachment/, "R8 sizes and kinds come from the record, a missing file is only named");
+      }),
+  ],
+  [
+    "R6 ids of a project upload (a job queued before this change) still resolve and inline their image",
+    () =>
+      withHome(async (root, scope) => {
+        const upload = await saveUpload(root, { filename: "old.png", bytes: png(40, 30) });
+        const { content, images } = await attachmentMessage(root, scope, "old", [upload.id], true);
+        assert.match(content, /old\.png · image · \d+ bytes · upload /);
+        assert.equal(images.length, 1);
+        assert.equal((await attachmentImageCopies(root, scope, [upload.id], [upload.id], true)).length, 1);
+      }),
+  ],
+  [
+    "R4 projects_search indexes the owner's own words, not the file names the host block adds",
+    () =>
+      withHome(async (root, scope) => {
+        const record = saveAttachment(root, scope, { filename: "quokkaplan.txt", bytes: Buffer.from("plan") });
+        const { content } = await attachmentMessage(root, scope, "read the plan and zebrafinch", [record.id], false);
+        const sources = async () => ({
+          chats: [
+            { id: "main", title: "Main", archived: false, conversationId: 1, messages: [{ index: 0, role: "user", at: 1, text: content }] },
+          ],
+          threads: [],
+        });
+        const hits = async (query) => (await searchProject(root, query, sources)).results.filter((hit) => hit.source === "chat");
+        assert.equal((await hits("quokkaplan")).length, 0, "the block's file name is not chat text");
+        assert.equal((await hits("pdftotext")).length, 0, "nor is its instruction");
+        assert.equal((await hits("zebrafinch")).length, 1, "the owner's own words are found");
       }),
   ],
   [

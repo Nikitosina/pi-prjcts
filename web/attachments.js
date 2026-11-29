@@ -101,7 +101,7 @@ export function sentFilesHtml(files) {
  * The composer's tray: one list of uploads per draft key, kept for the page's lifetime. An upload belongs to the chat it was started in, so one
  * that finishes after a chat switch lands there. `scope()` names the draft key and project now; the host client routes the upload by project.
  */
-export function mountAttachments({ client, form, scope, changed }) {
+export function mountAttachments({ client, form, scope, changed, notify }) {
   const tray = form.querySelector("#attach-tray"),
     note = form.querySelector("#attach-note"),
     area = form.querySelector(".attach-area"),
@@ -204,6 +204,11 @@ export function mountAttachments({ client, form, scope, changed }) {
           if (status) status.textContent = `${Math.round(progress * 100)}%`;
         },
       });
+      if (item.removed) {
+        // Removed while uploading: the reply is the first time the id is known.
+        if (!items(key).some((other) => other.record?.id === record.id)) discard(item, record.id);
+        return;
+      }
       // The host keeps one upload per name and bytes, so the same file picked twice is the same attachment.
       if (items(key).some((other) => other !== item && other.record?.id === record.id)) {
         drop(key, item);
@@ -243,8 +248,13 @@ export function mountAttachments({ client, form, scope, changed }) {
     const last = tray.lastElementChild;
     last?.scrollIntoView({ block: "nearest" });
   }
+  function discard(item, attachmentId) {
+    client
+      .call("attachment-delete", { id: item.project, chatId: item.chat, attachmentId })
+      .catch((error) => notify(`Could not remove ${item.name} from this chat's files: ${error?.message ?? error}`));
+  }
   function drop(key, item) {
-    item.abort.abort();
+    if (!item.removed) item.abort.abort();
     if (item.preview) URL.revokeObjectURL(item.preview);
     const list = items(key);
     list.splice(list.indexOf(item), 1);
@@ -256,10 +266,10 @@ export function mountAttachments({ client, form, scope, changed }) {
     if (index < 0) return;
     const hadFocus = tray.contains(document.activeElement),
       removed = list[index];
+    removed.removed = removed.state === "uploading";
     drop(key, removed);
     // The file was never sent, so it leaves the chat's artifacts too; the host keeps one a sent message already names.
-    if (removed.record)
-      client.call("attachment-delete", { id: removed.project, chatId: removed.chat, attachmentId: removed.record.id }).catch(() => {});
+    if (removed.record) discard(removed, removed.record.id);
     render();
     // Keyboard focus stays in the tray: the next chip's remove button, else the previous one, else the paperclip.
     if (hadFocus) (tray.querySelectorAll(".attach-remove")[Math.min(index, list.length - 1)] ?? button).focus();

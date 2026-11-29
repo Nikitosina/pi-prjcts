@@ -725,7 +725,8 @@ async function dispatchRequest(input: RequestData, literalMessage = false): Prom
     case "attachment-delete":
       return withProjectLock(input.id, async () => {
         // A file a message already names stays: the same bytes may be attached again after a send.
-        if (jobs(input.id).some((job) => job.attachments?.includes(input.attachmentId))) return { deleted: false };
+        if (jobs(input.id).some((job) => (job.chatId ?? "main") === input.chatId && job.attachments?.includes(input.attachmentId)))
+          return { deleted: false };
         deleteAttachment(ownedProjectDir(input.id), chatArtifactScope(input.id, input.chatId), input.attachmentId);
         return { deleted: true };
       });

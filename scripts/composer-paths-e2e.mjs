@@ -532,6 +532,31 @@ await kit.run(async () => {
   await page.viewport(1280, 900, false);
   await kit.delay(300);
 
+  // R3: a chip removed while its upload is in flight loses the file once the reply is in; a failed delete tells the owner.
+  await ev(`__chips().length && Array.from({ length: __chips().length }, () => __remove(0))`);
+  await page.waitFor(`__chips().length === 0`, "R3 tray empty");
+  await ev(`__dropFiles([["late.txt", "text/plain", "late bytes"]])`);
+  await page.waitFor(`__chips().length === 1`, "R3 chip");
+  await ev(`__remove(0)`);
+  await kit.eventually(
+    () => !kit.attachmentFiles(id).some((f) => f.name === "late.txt"),
+    "R3 the removed, uploading chip's file is not kept",
+  );
+  await kit.delay(800);
+  check("R3 no file of a chip removed mid-upload is left", !kit.attachmentFiles(id).some((f) => f.name === "late.txt"));
+  await ev(
+    `(() => { const f = window.fetch; window.fetch = (url, init) => window.__failDelete && String(init?.body).includes("attachment-delete") ? Promise.reject(new Error("boom")) : f(url, init); })()`,
+  );
+  await ev(`__dropFiles([["keep.txt", "text/plain", "keep bytes"]])`);
+  await page.waitFor(`__chips().length === 1 && __chips()[0].state === "ready"`, "R3 keep ready");
+  await ev(`window.__failDelete = true; __remove(0)`);
+  await page.waitFor(`/Could not remove keep\\.txt/.test(__toast())`, "R3 a failed delete shows a toast");
+  await ev(`window.__failDelete = false`);
+  check(
+    "R3 the failed delete is visible and the file is still there",
+    kit.attachmentFiles(id).some((f) => f.name === "keep.txt"),
+  );
+
   // A12: the Host agent has no project: no paperclip, and a drop explains itself.
   check(
     "A12 the Host agent composer has no paperclip",

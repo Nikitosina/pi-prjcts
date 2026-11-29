@@ -1,4 +1,5 @@
 import { listKnowledge, readKnowledge } from "./knowledge.ts";
+import { ownerText } from "./chat-attachments.ts";
 import { listUploads, uploadText } from "./uploads.ts";
 import type { SearchSources } from "./durable-runtime.ts";
 
@@ -110,7 +111,7 @@ function transcriptCorpus(dir: string, sources: SearchSources): Chunk[] {
     for (const { text, ...message } of chat.messages)
       add(
         chat.conversationId,
-        { ...message, text },
+        { ...message, text: ownerText(text) },
         { source: "chat", chatId: chat.id, chat: chat.title, archived: chat.archived, ...message },
       );
   for (const thread of sources.threads) {

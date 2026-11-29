@@ -561,6 +561,19 @@ try {
     throw Error("Chat search wrong: " + chatTurn.results[0]);
   result.checks.push("S1 a second chat has projects_search and finds the dropped code file");
 
+  // R2: a delete asked for one chat looks only at that chat's jobs: Main's message names the diagram, so Main keeps it; the second chat's copy goes.
+  const copyTwo = await upload(id, "diagram.png", fixtures["diagram.png"], {}, chat.id);
+  if (copyTwo.status !== 200 || copyTwo.reply.data.id !== chatDiagram.reply.data.id) throw Error("Second chat upload wrong");
+  const kept = await rpc({ action: "attachment-delete", id, chatId: "main", attachmentId: chatDiagram.reply.data.id });
+  const gone = await rpc({ action: "attachment-delete", id, chatId: chat.id, attachmentId: copyTwo.reply.data.id });
+  if (kept.deleted !== false || gone.deleted !== true) throw Error("Same-chat retention wrong: " + JSON.stringify({ kept, gone }));
+  await rejects(
+    { action: "message", id, chatId: chat.id, text: "MARK-NOPE", attachments: [copyTwo.reply.data.id] },
+    /Unknown attachment/,
+    "deleted copy",
+  );
+  result.checks.push("R2 attachment-delete counts only the same chat's jobs");
+
   await ask(id, chat.id, `archivedwombat ${"p".repeat(4500)} tail`);
   await rpc({ action: "chat-update", id, chatId: chat.id, archived: true });
   await ask(id, undefined, "MARK-THREAD");

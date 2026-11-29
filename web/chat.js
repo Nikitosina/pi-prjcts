@@ -970,6 +970,7 @@ export function mountChat(client, media, slash, memory) {
     form,
     scope: () => ({ key: composerKey ?? currentKey(), project: state.projectId, chat: state.chatId ?? "main" }),
     changed: () => refreshRetry(),
+    notify: (text) => toast(text, { error: true }),
   });
   const chatView = document.querySelector("#chat-view"),
     zone = chatView.querySelector(".drop-zone");

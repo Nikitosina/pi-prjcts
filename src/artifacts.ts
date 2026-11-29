@@ -1,5 +1,16 @@
 import { createHash } from "node:crypto";
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync } from "node:fs";
+import {
+  closeSync,
+  constants,
+  fstatSync,
+  lstatSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  readSync,
+  readdirSync,
+  realpathSync,
+} from "node:fs";
 import { extname, join, sep } from "node:path";
 import { defineExtension, defineTool } from "@earendil-works/pi-durable";
 import { Type, type Static } from "typebox";
@@ -60,6 +71,29 @@ export function stableUuid(value: string): string {
 /** The artifacts folder of a Coordinator chat (`main` or a chat ID): what its own tools write to and where the owner's composer attachments live. */
 export const chatArtifactScope = (projectId: string, chatId: string) => stableUuid(`${projectId}:coordinator:${chatId}:artifacts`);
 export const artifactRef = (threadId: string, path: string) => `artifact:${threadId}/${path}`;
+/** What the host detected when it stored an owner's composer attachment; lives next to the id folder as `attachments/<id>.meta`. */
+export type AttachmentMeta = { filename: string; kind: "image" | "text" | "pdf"; mime: string };
+const ATTACHMENT_FILE = /^attachments\/([0-9a-f-]{36})\/[^/]+$/;
+const ATTACHMENT_META = /^attachments\/[0-9a-f-]{36}\.meta$/;
+export const attachmentMetaPath = (id: string) => `attachments/${id}.meta`;
+/** The record of an attachment, or null when it is missing, not a regular file or malformed. */
+export function readAttachmentMeta(dir: string, id: string): AttachmentMeta | null {
+  try {
+    const path = join(dir, attachmentMetaPath(id));
+    if (!lstatSync(path).isFile()) return null;
+    const meta = JSON.parse(readFileSync(path, "utf8"));
+    return typeof meta?.filename === "string" && typeof meta.mime === "string" && ["image", "text", "pdf"].includes(meta.kind)
+      ? meta
+      : null;
+  } catch {
+    return null;
+  }
+}
+function storedKind(dir: string, path: string): { kind: ArtifactKind; mime: string } {
+  const id = ATTACHMENT_FILE.exec(path)?.[1],
+    meta = id ? readAttachmentMeta(dir, id) : null;
+  return meta ? { kind: meta.kind === "pdf" ? "other" : meta.kind, mime: meta.mime } : artifactKind(path);
+}
 export function artifactKind(path: string): { kind: ArtifactKind; mime: string } {
   const ext = extname(path).toLowerCase(),
     mime = MIME[ext];
@@ -104,12 +138,19 @@ export function listArtifacts(controlRoot: string, threadId: string): ArtifactLi
       const path = relative ? `${relative}/${name}` : name,
         stat = lstatSync(join(dir, path), { throwIfNoEntry: false });
       if (!stat) continue;
+      if (ATTACHMENT_META.test(path)) continue;
       if (stat.isSymbolicLink()) skipped.push({ path, reason: "symlink (not followed)" });
       else if (stat.isDirectory()) {
         if (depth < MAX_DEPTH) walk(path, depth + 1);
         else skipped.push({ path, reason: "too deep" });
       } else if (stat.isFile())
-        files.push({ path, size: stat.size, mtimeMs: Math.round(stat.mtimeMs), ...artifactKind(path), ref: artifactRef(threadId, path) });
+        files.push({
+          path,
+          size: stat.size,
+          mtimeMs: Math.round(stat.mtimeMs),
+          ...storedKind(dir, path),
+          ref: artifactRef(threadId, path),
+        });
       else skipped.push({ path, reason: "not a regular file" });
     }
   };
@@ -158,7 +199,7 @@ export function openArtifact(
     closeSync(fd);
     throw new ArtifactError("not-a-file", "Artifact is not a regular file");
   }
-  return { fd, size: stat.size, ...artifactKind(path), path };
+  return { fd, size: stat.size, ...storedKind(dir, path), path };
 }
 export function readArtifactBytes(
   controlRoot: string,

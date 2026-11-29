@@ -295,7 +295,9 @@ export async function createKit(name, { env: extraEnv = {}, handler = () => unde
       found = [];
     for (const scope of existsSync(base) ? readdirSync(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [])
       try {
-        for (const id of readdirSync(join(base, scope.name, "attachments")))
+        for (const { name: id } of readdirSync(join(base, scope.name, "attachments"), { withFileTypes: true }).filter((entry) =>
+          entry.isDirectory(),
+        ))
           for (const name of readdirSync(join(base, scope.name, "attachments", id))) found.push({ scope: scope.name, id, name });
       } catch {}
     return found;

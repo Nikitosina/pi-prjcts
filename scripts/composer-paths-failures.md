@@ -68,3 +68,14 @@ A composer attachment is `POST /upload?project=&chat=` and lands in `<project ho
 - N3 Chips and sent thumbnails show no badge with several images, show one with a single image, or number a non-image.
 - N4 Removing a chip leaves a gap or a stale number on the others; the badge has no accessible name or is cut off at 390 px or in the dark theme.
 - N5 A coordinator chat's artifacts folder is not a known thread of `projects_artifact_read` and `projects_artifacts_list`.
+
+## Round 3: review of b4edfba (recorded before the fixes)
+
+- R1 A symlink at `artifacts/<scope>/attachments`, at `attachments/<id>` or at the final file lets a save write outside the chat's folder, or lets a delete remove a file elsewhere. Every write and delete checks with lstat that each folder below the scope is a real directory and the file is a regular file, and deletes only that file and its id folder.
+- R2 A removed chip's file is kept or deleted by a job of another chat. Only jobs of the same chat count. Known edge, not fixed: the same bytes attached in two tabs of one chat share one attachment, so removing the chip in one tab deletes the file the other tab still holds (its send then fails with "Unknown attachment for this chat" and the chip can be removed and attached again).
+- R3 Removing a chip while it uploads leaves the file stored after the reply arrives; a failed `attachment-delete` is swallowed with no sign to the owner.
+- R4 The host-generated block (`[Attached files: …` and its lines) is indexed as chat text, so `projects_search` finds a message by a file name it never typed. Only the owner's own text is indexed.
+- R5 `main.ts` served by the artifact route or `projects_artifact_read` has the kind of its extension, not of its bytes: an extensionless image is "other", a text file named `main.ts` is fine only by luck. The detected kind and MIME are stored with the attachment and used when serving it.
+- R6 A pending job queued before this change names project upload ids: restart recovery and Retry report them as "deleted attachment" and drop the image. Ids unknown to the chat fall back to the project's uploads.
+- R7 `notes.tmp` is invisible to the folder (names ending `.tmp` are skipped as staging files); a 240-character valid name plus a staging suffix exceeds the 255-byte file name limit. Staging uses a host-chosen short name.
+- R8 Sending reads every attached file (text, PDF) into memory and reads images with sync calls. Only image files that go inline are read, one at a time, asynchronously.
