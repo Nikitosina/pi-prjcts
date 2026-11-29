@@ -30,8 +30,8 @@ const tgApi = createServer((req, res) => {
       await delay(Math.min(1000, (input.timeout ?? 0) * 1000));
       return res.destroyed ? undefined : reply(tg.updates.filter((update) => update.update_id >= (input.offset ?? 0)));
     }
-    if (method === "sendMessage") {
-      const message = { message_id: tg.sent.length + 1, chat: { id: input.chat_id }, text: input.text };
+    if (method === "sendMessage" || method === "sendRichMessage") {
+      const message = { message_id: tg.sent.length + 1, chat: { id: input.chat_id }, text: input.text ?? input.rich_message.markdown };
       tg.sent.push(message);
       return reply(message);
     }

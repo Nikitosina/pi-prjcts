@@ -70,6 +70,8 @@ const api = createServer(async (req, res) => {
   }
   if (method === "getMe") return reply({ ok: true, result: { id: 1, username: "media_bot" } });
   if (method === "setMyCommands") return (commandCalls.push(input), reply({ ok: true, result: true }));
+  // Rich messages are covered in telegram-jobs-unit.mjs; here Telegram answers an unknown method, so text takes the HTML path.
+  if (method === "sendRichMessage") return reply({ ok: false, error_code: 404, description: "Not Found: method not found" });
   assert(["sendMessage", "sendPhoto", "sendVideo", "sendDocument", "sendMediaGroup"].includes(method));
   const message_ids = Array.from({ length: method === "sendMediaGroup" ? input.media.length : 1 }, () => nextMessage++);
   const message = { method, input, message_id: message_ids[0], message_ids };
