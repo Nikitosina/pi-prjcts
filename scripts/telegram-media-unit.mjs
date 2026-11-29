@@ -100,6 +100,8 @@ for (const [text, count] of [
   [`\`\`a \` ${demoLink}\`\``, 0],
   [`\`a\`\` ${demoLink}`, 1],
   [`\`array[i\` then ${demoLink}`, 1],
+  [`# Heading \`\nExample: \`${demoLink}\``, 0],
+  [`- item \`\n- Example: \`${demoLink}\``, 0],
   [`\`example\n${demoLink}\``, 0],
   [`~~~\r${demoLink}\r~~~`, 0],
 ])
@@ -563,8 +565,17 @@ try {
     sends.map((s) => s.method),
     ["sendPhoto", "sendRichMessage"],
   );
-  assert.ok(sends[1].input.rich_message.markdown.length > 30000 && sends[1].input.rich_message.markdown.length <= 32768);
+  assert.ok(sends[1].input.rich_message.markdown.length > 1500 && sends[1].input.rich_message.markdown.length <= 32768);
   assert.ok(sends[1].input.rich_message.markdown.includes("Long sentence."));
+  // 118: one label too long to ever fit a message is cut, so its overflow is still one rich message.
+  reset(`![${"*".repeat(17000)}](${ref("demo.png")})\n\n${"Long sentence. ".repeat(120)}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.length <= 32768);
   // A link inside a fence whose first inner line merely starts with the fence characters is code, not an attachment.
   reset(`~~~sh\n~~~suffix\n![A](${ref("demo.png")})\n~~~`);
   start();

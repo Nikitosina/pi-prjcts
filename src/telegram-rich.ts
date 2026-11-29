@@ -1,4 +1,4 @@
-import { closesFence, codeSpans, fenceEnd, fenceOpener } from "./markdown-code.ts";
+import { closesFence, codeSpans, fenceEnd, fenceOpener, inlineBreak } from "./markdown-code.ts";
 
 /** Model Markdown to Telegram rich messages (`sendRichMessage`): text prepared so ordinary prose is not read as rich syntax, and splitting at rich limits. */
 export const RICH_CHARS = 32768;
@@ -80,15 +80,23 @@ export function richMarkdown(markdown: string): string {
     else if (!lines[i].trim()) escaped[i++] = "";
     else {
       let end = i;
-      while (end + 1 < lines.length && lines[end + 1].trim() && !fenceOpener(lines[end + 1]) && tableEnd(lines, end + 1) < 0) end++;
+      while (
+        end + 1 < lines.length &&
+        lines[end + 1].trim() &&
+        !fenceOpener(lines[end + 1]) &&
+        tableEnd(lines, end + 1) < 0 &&
+        !inlineBreak(lines[end], lines[end + 1])
+      )
+        end++;
       const paragraph = lines.slice(i, end + 1).join("\n"),
         spans = codeSpans(paragraph);
       escapeText(paragraph, false)
         .split("\n")
         .forEach((line, k) => (escaped[i + k] = line));
-      for (let k = 0, at = 0; k < end - i; k++) {
+      for (let k = 0, at = 0, span = 0; k < end - i; k++) {
         at += lines[i + k].length;
-        if (spans.some(([from, to]) => at > from && at < to)) insideCode.add(i + k);
+        while (span < spans.length && spans[span][1] <= at) span++;
+        if (span < spans.length && at > spans[span][0]) insideCode.add(i + k);
         at++;
       }
       i = end + 1;
@@ -171,7 +179,9 @@ function cut(block: Block, chars: number, blocks: number): Block[] {
     // An opening line that is itself most of a message cannot be repeated: the block is cut as plain lines.
     fenced = fence !== null && block.lines[0].length + open.length <= chars / 4;
   const closed = fenced && block.lines.length > 1 && closesFence(block.lines.at(-1)!, open);
-  const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) <= chars / 2;
+  // The header is repeated while the widest row still fits beside it.
+  const widest = block.lines.slice(2).reduce((most, line) => Math.max(most, line.length), 0);
+  const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) + widest + 3 <= chars;
   const head = fenced ? [block.lines[0]] : repeat ? block.lines.slice(0, 2) : [],
     tail = fenced ? [open] : [],
     body = block.lines.slice(head.length, closed ? -1 : undefined),
@@ -241,7 +251,8 @@ export function splitRich(
         cap = RICH_CHARS - (parts.length ? 0 : head);
       if (current.length && (length + add > cap || count + piece.block.count > blocks)) flush();
       // A block that fits a message whole but not with the header goes to the next message; the header then stands alone.
-      else if (!current.length && !parts.length && piece.markdown.length > cap) parts.push([]);
+      else if (head > 0 && !current.length && !parts.length && piece.markdown.length > cap && piece.markdown.length <= RICH_CHARS)
+        parts.push([]);
       length += piece.markdown.length + (current.length ? 2 : 0);
       count += piece.block.count;
       current.push(piece);

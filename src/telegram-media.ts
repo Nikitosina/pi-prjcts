@@ -29,6 +29,13 @@ export type TelegramPart =
   | { kind: "media"; ref: string; caption: string }
   | { kind: "album"; refs: string[]; caption: string };
 
+const CAPTION_CHARS = 1000;
+/** A label is a caption, not content: past this it is cut, so escaping it can never outgrow a message. */
+const clipCaption = (caption: string) => {
+  const chars = Array.from(caption);
+  return chars.length > CAPTION_CHARS ? `${chars.slice(0, CAPTION_CHARS).join("")}…` : caption;
+};
+
 // Code examples stay text; only artifact links attach files. Image syntax is consumed even for unsafe URLs.
 export function extractTelegramMedia(markdown: string): { markdown: string; media: MediaRef[] } {
   const media: MediaRef[] = [];
@@ -54,7 +61,7 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
     if (depth !== 0) continue;
     const ref = markdown.slice(start, end);
     if (!match[1] && !ref.startsWith("artifact:")) continue;
-    const index = media.push({ ref, caption: match[2] }) - 1;
+    const index = media.push({ ref, caption: clipCaption(match[2]) }) - 1;
     text += markdown.slice(cursor, match.index) + `\uE000${index}\uE001`;
     cursor = end + 1;
   }

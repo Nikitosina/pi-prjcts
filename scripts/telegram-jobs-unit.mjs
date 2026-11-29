@@ -618,6 +618,16 @@ try {
     wideParts.length >= 2 && wideParts.every((part) => part.source.startsWith(`| ${"h".repeat(9000)} | v |\n|---|---|\n`)),
     "a long header is repeated",
   );
+  assert.equal(richMarkdown("# H `\nx `$a` $b"), "# H `\nx `$a` \\$b", "a heading ends a code span context");
+  const wideHead2 = `| ${"h".repeat(17000)} |\n|---|\n${Array.from({ length: 700 }, (_, i) => `| r${i} |`).join("\n")}`;
+  const wideParts2 = splitRich(wideHead2);
+  assert.ok(
+    wideParts2.length >= 2 && wideParts2.every((part) => part.source.startsWith(`| ${"h".repeat(17000)} |\n|---|\n`)),
+    "a header that fits is repeated",
+  );
+  const manySpans = Array.from({ length: 10000 }, (_, i) => `line ${i} \`code\` $x`).join("\n");
+  const started = Date.now();
+  assert.ok(richMarkdown(manySpans).length > manySpans.length && Date.now() - started < 2000, "escaping many code spans is linear");
   const middle = splitRich(`intro\n\n\`\`\`\n${"x".repeat(32750)}\n\`\`\`\n\noutro`, { head: 40, foot: 40 });
   assert.equal(
     middle.filter((part) => part.markdown.includes("x".repeat(32750))).length,
@@ -810,6 +820,7 @@ try {
     [24, { code: 400, raw: JSON.stringify({ ok: false, error_code: 400 }) }],
     [25, { code: 400, description: "Bad Request: wrong file identifier" }],
     [26, { code: 400, description: "Bad Request: can't parse reply parameters JSON object" }],
+    [28, { code: 400, description: "Bad Request: sendRichMessage: can't parse reply parameters JSON object" }],
   ]) {
     calls = [];
     richFault = fault;
@@ -823,6 +834,15 @@ try {
     assert.equal((await richErrors()).filter((e) => e.seq === seq).length, 0);
   }
 
+  calls = [];
+  richFault = { code: 400, description: "Bad Request: cannot parse entities in rich message" };
+  notices.push(notice(30, { text: "ENTITIES" }));
+  await bridge.flush();
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage", "sendMessage"],
+    "a parse error about the rich content falls back",
+  );
   console.log("telegram-jobs-unit ok");
 } finally {
   bridge.close();
