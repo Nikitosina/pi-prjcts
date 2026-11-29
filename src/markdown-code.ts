@@ -21,10 +21,18 @@ export function fenceEnd(lines: string[], start: number, marker: string): number
 
 const HEADING = /^ {0,3}#{1,6}(?:\s|$)/,
   RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/,
-  ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
-/** An inline context (where a code span may reach) ends after a heading or rule and starts at a heading, rule or list item. */
-export const inlineBreak = (previous: string, line: string) =>
-  HEADING.test(previous) || RULE.test(previous) || HEADING.test(line) || RULE.test(line) || ITEM.test(line);
+  ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)/,
+  INTERRUPTING_ITEM = /^\s*(?:[-*+]|1[.)])(?:\s|$)/;
+/**
+ * An inline context (where a code span may reach) ends after a heading or rule and starts at a heading, rule or list item. Inside a plain
+ * paragraph only a bullet or an ordered item numbered 1 interrupts it; `first` is the first line of the paragraph.
+ */
+export const inlineBreak = (first: string, previous: string, line: string) =>
+  HEADING.test(previous) ||
+  RULE.test(previous) ||
+  HEADING.test(line) ||
+  RULE.test(line) ||
+  (ITEM.test(first) ? ITEM.test(line) : INTERRUPTING_ITEM.test(line));
 
 /** Inline code spans of text as [start, end) ranges: a backslash-escaped backtick opens nothing, a span closes on a run of the same length. */
 export function codeSpans(line: string): [number, number][] {
@@ -80,7 +88,7 @@ export function codeRanges(markdown: string): [number, number][] {
     } else {
       if (!lines[i].trim()) endRun();
       else {
-        if (run && inlineBreak(lines[i - 1], lines[i])) endRun();
+        if (run && inlineBreak(run.lines[0], lines[i - 1], lines[i])) endRun();
         (run ??= { start: offset, lines: [] }).lines.push(lines[i]);
       }
       offset += lines[i].length + 1;

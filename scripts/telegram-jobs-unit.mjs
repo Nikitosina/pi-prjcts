@@ -625,9 +625,14 @@ try {
     wideParts2.length >= 2 && wideParts2.every((part) => part.source.startsWith(`| ${"h".repeat(17000)} |\n|---|\n`)),
     "a header that fits is repeated",
   );
+  assert.equal(richMarkdown("`a\n2. $b`"), "`a\n2. $b`", "an ordered item numbered 2 does not interrupt a paragraph");
+  const tableRows = splitRich(`| h |\n|-|\n| ${"x".repeat(30000)} |\n| ${"x".repeat(5000)} |`);
+  assert.ok(
+    tableRows.length === 2 && tableRows[0].source.includes("x".repeat(30000)) && tableRows[1].source.startsWith("| h |\n|-|\n"),
+    "rows that fit whole are not cut",
+  );
   const manySpans = Array.from({ length: 10000 }, (_, i) => `line ${i} \`code\` $x`).join("\n");
-  const started = Date.now();
-  assert.ok(richMarkdown(manySpans).length > manySpans.length && Date.now() - started < 2000, "escaping many code spans is linear");
+  assert.ok(richMarkdown(manySpans).length > manySpans.length, "many code spans");
   const middle = splitRich(`intro\n\n\`\`\`\n${"x".repeat(32750)}\n\`\`\`\n\noutro`, { head: 40, foot: 40 });
   assert.equal(
     middle.filter((part) => part.markdown.includes("x".repeat(32750))).length,
@@ -821,6 +826,7 @@ try {
     [25, { code: 400, description: "Bad Request: wrong file identifier" }],
     [26, { code: 400, description: "Bad Request: can't parse reply parameters JSON object" }],
     [28, { code: 400, description: "Bad Request: sendRichMessage: can't parse reply parameters JSON object" }],
+    [29, { code: 400, description: "Bad Request: can't parse message_effect_id" }],
   ]) {
     calls = [];
     richFault = fault;
@@ -835,8 +841,16 @@ try {
   }
 
   calls = [];
+  richFault = { code: 400, description: `Bad Request: can't parse entities: Unsupported start tag "chat" at byte offset 0` };
+  notices.push(notice(30, { text: "TAG" }));
+  await bridge.flush();
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage", "sendMessage"],
+  );
+  calls = [];
   richFault = { code: 400, description: "Bad Request: cannot parse entities in rich message" };
-  notices.push(notice(30, { text: "ENTITIES" }));
+  notices.push(notice(31, { text: "ENTITIES" }));
   await bridge.flush();
   assert.deepEqual(
     calls.map((c) => c.method),

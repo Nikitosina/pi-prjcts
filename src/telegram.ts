@@ -197,9 +197,8 @@ const ARCHIVED_PREFIX = "📦 ";
 const TOPIC_GONE = /message thread not found|TOPIC_ID_INVALID|TOPIC_DELETED|TOPIC_CLOSED|topic (?:is )?(?:closed|deleted)/i;
 /** What Telegram says when it refuses rich content or does not know the rich method (an old Bot API server). */
 const RICH_NOT_SUPPORTED = /unknown method|method not found|message text is empty/i;
-const RICH_FORMAT = /\brich\b|markdown|can(?:'t|not) parse (?:entities|rich|markdown|message)/i;
-/** Words of a parse error about another parameter of the request. */
-const OTHER_PARAMETER = /reply|parameters|markup|keyboard|button|thread|link preview|chat|peer/i;
+/** Text entities and the rich format are the only things a rich send parses; other "can't parse" errors name another parameter. */
+const RICH_FORMAT = /\brich\b|rich_message|markdown|can(?:'t|not) parse entities/i;
 /** A 400 about the destination or the message being edited says nothing about the rich format, so the HTML copy would fail the same way. */
 const DESTINATION_REFUSED =
   /not modified|to edit not found|chat not found|PEER_ID_INVALID|user is deactivated|bot was blocked|bot was kicked|not enough rights|reply message not found|message thread|BUTTON|reply markup/i;
@@ -323,8 +322,7 @@ export function startTelegram(options: {
     error instanceof TelegramError &&
     (error.code === 400 || error.code === 404) &&
     error.apiDescription !== undefined &&
-    (RICH_NOT_SUPPORTED.test(error.apiDescription) ||
-      (RICH_FORMAT.test(error.apiDescription) && !OTHER_PARAMETER.test(error.apiDescription))) &&
+    (RICH_NOT_SUPPORTED.test(error.apiDescription) || RICH_FORMAT.test(error.apiDescription)) &&
     !TOPIC_GONE.test(error.message) &&
     !DESTINATION_REFUSED.test(error.message);
   const recordRichRejection = (error: TelegramError, method: string, where?: { seq: number; part: number }) =>

@@ -102,6 +102,8 @@ for (const [text, count] of [
   [`\`array[i\` then ${demoLink}`, 1],
   [`# Heading \`\nExample: \`${demoLink}\``, 0],
   [`- item \`\n- Example: \`${demoLink}\``, 0],
+  [`Example: \`first line\n2. ${demoLink}\``, 0],
+  [`- a \`\n2. ${demoLink}\``, 1],
   [`\`example\n${demoLink}\``, 0],
   [`~~~\r${demoLink}\r~~~`, 0],
 ])

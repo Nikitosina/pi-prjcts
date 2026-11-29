@@ -85,7 +85,7 @@ export function richMarkdown(markdown: string): string {
         lines[end + 1].trim() &&
         !fenceOpener(lines[end + 1]) &&
         tableEnd(lines, end + 1) < 0 &&
-        !inlineBreak(lines[end], lines[end + 1])
+        !inlineBreak(lines[i], lines[end], lines[end + 1])
       )
         end++;
       const paragraph = lines.slice(i, end + 1).join("\n"),
@@ -230,7 +230,7 @@ export function splitRich(
     const piece = prepare(block);
     if (piece.markdown.length <= RICH_CHARS && block.count <= blocks) return [piece];
     const plain = size(block.lines),
-      chars = Math.max(8, Math.floor(Math.min(RICH_CHARS, (RICH_CHARS * plain * 0.9) / piece.markdown.length))),
+      chars = Math.max(8, Math.floor(Math.min(RICH_CHARS, (RICH_CHARS * plain) / piece.markdown.length))),
       cutBlocks = cut(block, chars, blocks);
     // A cut that makes no progress (a tiny limit) is taken as it is.
     if (cutBlocks.length === 1 && size(cutBlocks[0].lines) >= plain) return [prepare(cutBlocks[0])];
