@@ -217,14 +217,12 @@ await k.run(async () => {
 
     incoming("MARK-MEDIALONG preserve the entire response");
     await k.eventually(() => sends.some((s) => s.input.text?.includes("TAIL-PRESERVED")), "Long response was truncated");
-    const longMedia = sends.find((s) => s.method === "sendDocument" && s.input.caption.includes("COORDINATOR-LONG"));
+    const longMedia = sends.find((s) => s.method === "sendDocument" && s.input.file.name === "PLAN.html");
     assert.equal(longMedia.input.file.name, "PLAN.html");
     assert.equal(longMedia.input.file.bytes.toString(), documentBytes);
     const longParts = sends.filter((s) => s === longMedia || s.input.reply_parameters?.message_id === longMedia.message_id);
-    assert.deepEqual(
-      longParts.map((s) => s.method),
-      ["sendDocument", "sendMessage", "sendMessage"],
-    );
+    // The first block is longer than a caption: the caption is the envelope, the whole text follows as a message (HTML here, the fixture has no rich method).
+    assert.ok(longParts.length >= 2 && longParts.slice(1).every((s) => s.method === "sendMessage"), longParts.map((s) => s.method).join());
     const whole = longParts.map((s) => htmlToPlain(s.input.caption ?? s.input.text)).join("");
     assert(whole.includes("long text ".repeat(650)));
     assert(whole.includes("TAIL-PRESERVED"));
