@@ -522,6 +522,25 @@ try {
   assert.equal(richMarkdown("one\ntwo\n\n- a\n- b\n\n# H\nlast"), "one  \ntwo\n\n- a\n- b\n\n# H\nlast");
   const pipes = "```sh\necho a || b | grep $X ==\n| not | a table |\n```";
   assert.equal(richMarkdown(`before\n${pipes}\nafter`), `before\n${pipes}\nafter`);
+  assert.equal(richMarkdown("||private||"), "|\\|private|\\|", "a lone pipe line is prose, not a table row");
+  const tilde = "~~~sh\n~~~suffix\necho $HOME\n~~~";
+  assert.equal(richMarkdown(tilde), tilde, "a longer line starting with the fence is code, not its end");
+  const hugeHead = `|${"x".repeat(40000)}|\n|---|\n|1|`;
+  for (const text of [hugeHead, `|${"x".repeat(40000)}|\n|---|`, "$".repeat(20000), "==".repeat(20000)]) {
+    const cut = splitRich(text, 100);
+    assert.ok(
+      cut.length >= 2 && cut.length <= 4 && cut.every((part) => part.markdown.length <= 32768 - 100),
+      `bounded split: ${cut.length}`,
+    );
+    assert.ok(
+      cut
+        .map((part) => part.source)
+        .join("")
+        .replaceAll("\n", "").length >=
+        text.replaceAll("\n", "").length - 10,
+      "nothing is lost",
+    );
+  }
   const richCalls = () => calls.filter((c) => c.method === "sendRichMessage");
   const richErrors = async () => (await bridge.snapshot()).deliveryErrors.filter((e) => e.kind === "rich-rejected");
   const stored = () => JSON.parse(readFileSync(join(root, "telegram.json")));
@@ -610,10 +629,22 @@ try {
     "an unknown method falls back too",
   );
 
+  // A refusal about the chat or the message says nothing about the rich format: no HTML copy, no rejection recorded.
+  calls = [];
+  richFault = { code: 400, description: "Bad Request: chat not found" };
+  notices.push(notice(9, { text: "DESTINATION refused" }));
+  await bridge.flush();
+  await until(() => richCalls().length === 2);
+  assert.ok(
+    calls.every((c) => c.method === "sendRichMessage"),
+    "no HTML copy for a destination error",
+  );
+  assert.equal((await richErrors()).filter((e) => e.seq === 9).length, 0);
+
   // A server error or a dropped connection is not a rejection: no HTML copy, the retry sends the rich message again.
   calls = [];
   richFault = { code: 502, description: "Bad Gateway" };
-  notices.push(notice(9, { text: "FIVEXX once" }));
+  notices.push(notice(10, { text: "FIVEXX once" }));
   await bridge.flush();
   await until(() => richCalls().length === 2);
   await sleep(150);
@@ -622,7 +653,7 @@ try {
     ["sendRichMessage", "sendRichMessage"],
     "the 5xx is retried as rich, never as HTML",
   );
-  assert.equal((await richErrors()).filter((e) => e.seq === 9).length, 0, "a 5xx records no rich rejection");
+  assert.equal((await richErrors()).filter((e) => e.seq === 10).length, 0, "a 5xx records no rich rejection");
 
   // Progress: the first message is rich, an edit uses rich_message, a rejected edit falls back to an HTML edit of the same message.
   calls = [];
@@ -657,24 +688,24 @@ try {
     await bridge.flush();
     return richCalls().map((c) => c.input.rich_message.markdown);
   };
-  const one = await send(10, prose(80));
+  const one = await send(11, prose(80));
   assert.equal(one.length, 1, "8000 characters are one rich message");
   assert.ok(one[0].length > 4096 && calls.every((c) => c.method === "sendRichMessage"));
-  const wide = await send(11, prose(400));
+  const wide = await send(12, prose(400));
   assert.ok(wide.length === 2 && wide.every((m) => m.length <= 32768), `40000 characters split in two: ${wide.map((m) => m.length)}`);
   assert.ok(wide[0].length > 30000, "the first part is filled up to the limit");
   const items = (n) => Array.from({ length: n }, (_, i) => `- item ${i}`).join("\n");
-  const many = await send(12, items(600));
+  const many = await send(13, items(600));
   const blocks = many.map((m) => m.split("\n").filter((l) => l.startsWith("- ")).length);
   assert.ok(many.length === 2 && blocks.every((n) => n <= 500) && blocks[0] > 400, `600 items split by the block limit: ${blocks}`);
   const code = Array.from({ length: 200 }, (_, i) => `c${i} ${"y".repeat(95)} | $`).join("\n");
-  const fenced = await send(13, `${prose(150)}\n\n\`\`\`sh\n${code}\n\`\`\`\n\n${prose(2)}`);
+  const fenced = await send(14, `${prose(150)}\n\n\`\`\`sh\n${code}\n\`\`\`\n\n${prose(2)}`);
   assert.ok(fenced.length >= 2);
   for (const part of fenced)
     assert.equal(part.split("\n").filter((l) => l.startsWith("```")).length % 2, 0, "every fence is closed in its part");
   assert.equal(fenced.filter((part) => part.includes("c0 ") || part.includes("c199 ")).length, 1, "the fence is whole in one part");
   const rows = Array.from({ length: 300 }, (_, i) => `| r${i} | v |`).join("\n");
-  const tables = await send(14, `${prose(250)}\n\n| k | v |\n|---|---|\n${rows}\n`);
+  const tables = await send(15, `${prose(250)}\n\n| k | v |\n|---|---|\n${rows}\n`);
   assert.ok(tables.length >= 2);
   assert.ok(tables.filter((part) => part.includes("| r0 |") && part.includes("| r299 |")).length === 1, "the table is whole in one part");
   console.log("telegram-jobs-unit ok");

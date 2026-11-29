@@ -96,7 +96,8 @@ assert.equal(
   ),
   'offset 17; https://api.telegram.org/bot[token]/sendMediaGroup; encoded=[token]; destination [chat]; "chat_id":[chat]',
 );
-let fault = null,
+let richOn = false,
+  fault = null,
   gate = null,
   updates = [],
   sends = [],
@@ -148,7 +149,7 @@ const server = createServer(async (req, res) => {
     return reply({ ok: true, result: { id: 1, has_topics_enabled: meTopics } });
   }
   // Rich messages are covered in telegram-jobs-unit.mjs; here Telegram answers an unknown method, so every text part takes the HTML path.
-  if (method === "sendRichMessage") return reply({ ok: false, error_code: 404, description: "Not Found: method not found" });
+  if (method === "sendRichMessage" && !richOn) return reply({ ok: false, error_code: 404, description: "Not Found: method not found" });
   if (method === "editMessageText" && input.rich_message)
     return reply({ ok: false, error_code: 400, description: "Bad Request: message text is empty" });
   attempts.push({ method, input });
@@ -504,6 +505,22 @@ try {
     "88 every refusal is recorded once with its typed reason",
   );
   assert(refused.every((e) => !JSON.stringify(e).includes(root)));
+
+  // 100: an attachment caption stays HTML, but the text beyond it is a rich message again, so a table after the caption still renders.
+  richOn = true;
+  const TABLE = "| a | b |\n|:--|--:|\n| 1 | 2 |";
+  reset(`![A](${ref("demo.png")})\n\n${"Intro sentence. ".repeat(90)}\n\n${TABLE}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.equal(sends[0].input.parse_mode, "HTML");
+  assert.ok(Array.from(htmlToPlain(sends[0].input.caption)).length <= 1024);
+  assert.ok(sends[1].input.rich_message.markdown.includes(TABLE));
+  assert.match(sends[1].input.rich_message.markdown, /Reply to chat/);
+  richOn = false;
 
   // 89: an album with one refused item falls back to single files and records only the refused one.
   reset(`![A](${ref("demo.png")}) ![B](${ref("batch")}) ![C](${scopedRef(foreignScope, "shot.png")})`);

@@ -22,7 +22,7 @@ import {
 } from "./telegram-media.ts";
 import { describeAcceptance, type AcceptanceOutcome } from "./result-acceptance.ts";
 import { escapeHtml, htmlToPlain, markdownToTelegramHtml, splitTelegramHtml, splitTelegramCaption } from "./telegram-html.ts";
-import { richPlain, splitRich } from "./telegram-rich.ts";
+import { blocksOf, richPlain, splitRich } from "./telegram-rich.ts";
 
 type ModelRole = "coordinator" | keyof Project["models"];
 type ModelSelection = { role: "coordinator"; choice: string } | { role: keyof Project["models"]; choice: string | null };
@@ -192,6 +192,9 @@ const COMMANDS_RETRY_MS = [1000, 5000, 30_000, 120_000];
 const TOPIC_NAME_MAX = 128;
 const ARCHIVED_PREFIX = "📦 ";
 const TOPIC_GONE = /message thread not found|TOPIC_ID_INVALID|TOPIC_DELETED|TOPIC_CLOSED|topic (?:is )?(?:closed|deleted)/i;
+/** A 400 about the destination or the message being edited says nothing about the rich format, so the HTML copy would fail the same way. */
+const DESTINATION_REFUSED =
+  /not modified|to edit not found|chat not found|PEER_ID_INVALID|user is deactivated|bot was blocked|bot was kicked|not enough rights|reply message not found|message thread/i;
 const sameTopic = (a: TopicRef, b: TopicRef) => a.projectId === b.projectId && a.chatId === b.chatId;
 const inThread = (thread?: number) => (thread === undefined ? {} : { message_thread_id: thread });
 const topicLabel = (project: string, chat: string) => `${project} · ${chat}`.replace(/[\uE000\uE001]/g, "");
@@ -312,7 +315,7 @@ export function startTelegram(options: {
     error instanceof TelegramError &&
     (error.code === 400 || error.code === 404) &&
     !TOPIC_GONE.test(error.message) &&
-    !/not modified|to edit not found/i.test(error.message);
+    !DESTINATION_REFUSED.test(error.message);
   const recordRichRejection = (error: TelegramError, method: string, where?: { seq: number; part: number }) =>
     recordError({ kind: "rich-rejected", at: Date.now(), method, description: error.message, code: error.code, ...where });
   const richOr = async <T>(method: string, rich: () => Promise<T>, html: () => Promise<T>): Promise<T> => {
@@ -1059,7 +1062,53 @@ export function startTelegram(options: {
         });
       });
     } else {
-      const [caption = "", ...overflow] = splitTelegramCaption(text);
+      const short = notice.kind === "question" ? "Reply or choose an answer." : "Reply to chat.",
+        named = (value: string, plain: (caption: string) => string) =>
+          value.replace(/\uE000(\d+)\uE001/g, (_, index: string) => plain(extracted.media[Number(index)].caption));
+      const split = splitTelegramCaption(text);
+      let [caption = "", ...overflow] = split;
+      let richOverflow: TelegramPart[] | undefined;
+      if (overflow.length) {
+        // Attachment captions stay HTML; the text beyond the caption is rich again, cut at whole blocks.
+        const blocks = blocksOf(extracted.markdown),
+          html = (lead: string) => named(formatted.head + markdownToTelegramHtml(lead), escapeHtml);
+        let lead = 0;
+        while (
+          lead < blocks.length &&
+          Array.from(
+            htmlToPlain(
+              html(
+                blocks
+                  .slice(0, lead + 1)
+                  .map((block) => block.lines.join("\n"))
+                  .join("\n\n"),
+              ),
+            ),
+          ).length <= 1024
+        )
+          lead++;
+        if (lead && lead < blocks.length) {
+          const rest = blocks
+              .slice(lead)
+              .map((block) => block.lines.join("\n"))
+              .join("\n\n"),
+            chunks = splitRich(rest, `_${richPlain(short)}_`.length + 2);
+          caption = html(
+            blocks
+              .slice(0, lead)
+              .map((block) => block.lines.join("\n"))
+              .join("\n\n"),
+          );
+          richOverflow = chunks.map((chunk, index): TelegramPart => {
+            const last = index === chunks.length - 1;
+            return {
+              kind: "text",
+              text: named(markdownToTelegramHtml(chunk.source), escapeHtml) + (last ? `\n\n<i>${short}</i>` : ""),
+              rich: named(chunk.markdown, richPlain) + (last ? `\n\n_${richPlain(short)}_` : ""),
+            };
+          });
+        }
+      }
       let album = extracted.media.length > 1 && !buttons.length;
       let total = 0;
       if (album)
@@ -1083,7 +1132,8 @@ export function startTelegram(options: {
         );
         index += refs.length;
       }
-      for (const chunk of overflow) plan.push({ kind: "text", text: chunk });
+      if (richOverflow) plan.push(...richOverflow);
+      else for (const chunk of overflow) plan.push({ kind: "text", text: chunk });
     }
     if (state.owner?.chatId !== startOwner) throw new Error("Telegram recipient changed during delivery");
     if (extracted.media.length && state.sentPart?.seq === notice.seq && !state.sentPart.plan && state.sentPart.parts > 0) {

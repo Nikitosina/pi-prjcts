@@ -149,3 +149,13 @@ Owner report: Markdown tables do not render in Telegram. Owner decision: text pa
 97. A command reply (`say`) is Markdown-interpreted: a title or a user text with `_`, `*`, `#`, `$` or `|` renders as formatting.
 98. A long text is split at 4096 as before although a rich message holds 32768 characters and 500 blocks, or it is split inside a code fence or a table (a fence left open, a table without its header), or a part is over a limit after escaping, or the 500-block limit is ignored for a long list.
 99. A notice half delivered by the previous release is resumed wrongly after an upgrade: a plan of HTML text parts (no rich field) is sent as rich or dropped, or a cursor without a plan (parts already sent, cut at 4096) is replanned as one long rich part, so the owner misses the rest or gets the first part again. Proof: `scripts/telegram-media-unit.mjs` (legacy cursor case).
+
+## Review findings on rich messages (2026-11-29, review of 01f9812)
+Proof: `scripts/telegram-jobs-unit.mjs` and `scripts/telegram-media-unit.mjs` (red before, green after).
+100. A table whose header alone is over the message limit hangs the splitter (the header is repeated into every piece), or, with no data row, is dropped so the notice goes out with only its heading. The splitter must end on every input and lose no text; a header that is too big is cut like plain lines.
+101. Text with many `$` or `==` doubles in size when escaped; the retry halves the source size and the limit, so thousands of tiny messages are sent. A part is checked against the real limit and its source is cut in proportion.
+102. A notice with an attachment sends the text after the caption as HTML, so a table after the caption renders as `<pre>` again. The caption stays HTML; the overflow is rich.
+103. A 400 about the destination ("chat not found", blocked bot) is taken for a format rejection: the part is replaced by HTML and sent to the same refused destination, and a `rich-rejected` error is recorded for a problem that is not about the format.
+104. A line such as `||private||` starts with a pipe and ends with one, so it was taken for a table row and its spoiler marks stayed live. A table needs a rule row (`|---|`) under its first row.
+105. A line such as `~~~suffix` inside a `~~~` fence is taken for its end, so the code after it is escaped and a split can cut the fence. A fence ends only on a line of the same character, as long as the opening, with nothing else.
+Known and kept (decision for the owner): a connection that drops after Telegram accepted a rich text send is retried, like every text send before this change (`sendMessage` too); only media are held as uncertain.

@@ -4,6 +4,22 @@ export const RICH_BLOCKS = 500;
 
 const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
+const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+
+/** A fence closes on a line of the same character, at least as long, and nothing else. */
+const closesFence = (line: string, open: string) => new RegExp(`^\\s{0,3}\\${open[0]}{${open.length},}\\s*$`).test(line);
+const fenceEnd = (lines: string[], start: number, open: string) => {
+  let end = start + 1;
+  while (end < lines.length && !closesFence(lines[end], open)) end++;
+  return Math.min(end, lines.length - 1);
+};
+/** A table is a row followed by a rule row (`|---|`); a lone `||spoiler||` line is prose. */
+const tableEnd = (lines: string[], start: number) => {
+  if (!TABLE_ROW.test(lines[start]) || lines[start + 1] === undefined || !TABLE_RULE.test(lines[start + 1])) return -1;
+  let end = start + 1;
+  while (end + 1 < lines.length && TABLE_ROW.test(lines[end + 1])) end++;
+  return end;
+};
 
 /** Rich syntax that ordinary text trips on: `$` formulas, `==` marks, `||` spoilers, raw tags. Escapes already written by the model stay as they are. */
 function escapeProse(text: string, inTable: boolean): string {
@@ -45,15 +61,18 @@ export function richMarkdown(markdown: string): string {
     const line = lines[i],
       fence = FENCE.exec(line);
     if (fence) {
-      out.push(fence[2].toLowerCase() === "math" ? line.replace(/math/i, "text") : line);
-      for (i++; i < lines.length; i++) {
-        out.push(lines[i]);
-        if (lines[i].trim().startsWith(fence[1])) break;
-      }
+      const end = fenceEnd(lines, i, fence[1]);
+      out.push(fence[2].toLowerCase() === "math" ? line.replace(/math/i, "text") : line, ...lines.slice(i + 1, end + 1));
+      i = end;
       continue;
     }
-    const table = TABLE_ROW.test(line),
-      escaped = escapeLine(line, table),
+    const table = tableEnd(lines, i);
+    if (table >= 0) {
+      for (; i <= table; i++) out.push(escapeLine(lines[i], true));
+      i--;
+      continue;
+    }
+    const escaped = escapeLine(line, false),
       next = lines[i + 1];
     const joined =
       next !== undefined &&
@@ -79,26 +98,22 @@ export const richPlain = (text: string): string =>
 
 type Block = { lines: string[]; kind: "fence" | "table" | "text"; count: number };
 
-function blocksOf(markdown: string): Block[] {
+export function blocksOf(markdown: string): Block[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n"),
     blocks: Block[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const fence = FENCE.exec(lines[i]);
+    const fence = FENCE.exec(lines[i]),
+      table = tableEnd(lines, i);
     if (fence) {
-      const body = [lines[i]];
-      for (i++; i < lines.length; i++) {
-        body.push(lines[i]);
-        if (lines[i].trim().startsWith(fence[1])) break;
-      }
-      blocks.push({ lines: body, kind: "fence", count: 1 });
-    } else if (TABLE_ROW.test(lines[i])) {
-      const rows = [lines[i]];
-      while (i + 1 < lines.length && TABLE_ROW.test(lines[i + 1])) rows.push(lines[++i]);
-      blocks.push({ lines: rows, kind: "table", count: rows.length });
+      const end = fenceEnd(lines, i, fence[1]);
+      blocks.push({ lines: lines.slice(i, end + 1), kind: "fence", count: 1 });
+      i = end;
+    } else if (table >= 0) {
+      blocks.push({ lines: lines.slice(i, table + 1), kind: "table", count: table - i + 1 });
+      i = table;
     } else if (lines[i].trim()) {
       const body = [lines[i]];
-      while (i + 1 < lines.length && lines[i + 1].trim() && !FENCE.test(lines[i + 1]) && !TABLE_ROW.test(lines[i + 1]))
-        body.push(lines[++i]);
+      while (i + 1 < lines.length && lines[i + 1].trim() && !FENCE.test(lines[i + 1]) && tableEnd(lines, i + 1) < 0) body.push(lines[++i]);
       blocks.push({ lines: body, kind: "text", count: body.length });
     }
   }
@@ -107,37 +122,30 @@ function blocksOf(markdown: string): Block[] {
 
 const size = (lines: string[]) => lines.join("\n").length;
 
-/** A block bigger than one message is cut by lines; a fence is closed and reopened, a table repeats its header. */
+/** A block bigger than one message is cut by lines; a fence is closed and reopened, a table repeats its header unless that alone is too big. */
 function cut(block: Block, chars: number, blocks: number): Block[] {
-  const head = block.kind === "fence" ? [block.lines[0]] : block.kind === "table" ? block.lines.slice(0, 2) : [],
-    closed = block.kind === "fence" && block.lines.length > 1 && block.lines.at(-1)!.trim().startsWith(FENCE.exec(block.lines[0])![1]),
-    body =
-      block.kind === "fence" ? block.lines.slice(1, closed ? -1 : undefined) : block.kind === "table" ? block.lines.slice(2) : block.lines,
-    fenceClose = block.kind === "fence" ? [FENCE.exec(block.lines[0])![1]] : [];
+  const fenced = block.kind === "fence",
+    open = fenced ? FENCE.exec(block.lines[0])![1] : "",
+    closed = fenced && block.lines.length > 1 && closesFence(block.lines.at(-1)!, open);
+  const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) <= chars / 4;
+  const head = fenced ? [block.lines[0]] : repeat ? block.lines.slice(0, 2) : [],
+    tail = fenced ? [open] : [],
+    body = block.lines.slice(head.length, closed ? -1 : undefined),
+    kind = block.kind === "table" && !repeat ? "text" : block.kind;
+  const room = Math.max(1, chars - size([...head, ...tail]) - 2);
   const out: Block[] = [];
   let current: string[] = [];
-  const room = () => size([...head, ...current, ...fenceClose]);
   const flush = () => {
     if (!current.length) return;
-    out.push({
-      lines: [...head, ...current, ...fenceClose],
-      kind: block.kind,
-      count: block.kind === "fence" ? 1 : head.length + current.length,
-    });
+    out.push({ lines: [...head, ...current, ...tail], kind, count: fenced ? 1 : head.length + current.length });
     current = [];
   };
-  for (let line of body) {
-    // A single line longer than a message is cut at the room left.
-    while (size([...head, line, ...fenceClose]) > chars) {
-      flush();
-      const at = Math.max(1, chars - size([...head, ...fenceClose]) - 1);
-      current = [line.slice(0, at)];
-      flush();
-      line = line.slice(at);
+  for (const line of body) {
+    for (let at = 0; at === 0 || at < line.length; at += room) {
+      const piece = line.slice(at, at + room);
+      if (current.length && (size(current) + piece.length + 1 > room || head.length + current.length + 1 > blocks)) flush();
+      current.push(piece);
     }
-    if (current.length && (room() + line.length + 1 > chars || (head.length + current.length + 1 > blocks && block.kind !== "fence")))
-      flush();
-    current.push(line);
   }
   flush();
   return out;
@@ -149,31 +157,34 @@ export type RichPart = { source: string; markdown: string };
  * Splits Markdown into parts that each fit a rich message after preparation: `reserve` characters stay free for a header and footer added
  * by the caller. Splits fall between blocks, never inside a code fence or a table unless one alone exceeds a message.
  */
-export function splitRich(source: string, reserve = 0, chars = RICH_CHARS - reserve, blocks = RICH_BLOCKS - 4): RichPart[] {
-  const parts: RichPart[] = [];
-  let current: Block[] = [],
-    length = 0,
-    count = 0;
-  const flush = () => {
-    if (!current.length) return;
-    const text = current.map((block) => block.lines.join("\n")).join("\n\n");
-    parts.push({ source: text, markdown: richMarkdown(text) });
-    current = [];
-    length = count = 0;
-  };
-  for (const block of blocksOf(source)) {
-    const pieces = size(block.lines) > chars || block.count > blocks ? cut(block, chars, blocks) : [block];
-    for (const piece of pieces) {
-      const add = size(piece.lines) + 2;
-      if (current.length && (length + add > chars || count + piece.count > blocks)) flush();
-      current.push(piece);
-      length += add;
-      count += piece.count;
+export function splitRich(source: string, reserve = 0, blocks = RICH_BLOCKS - 4): RichPart[] {
+  const limit = RICH_CHARS - reserve;
+  const fit = (text: string, budget: number): RichPart[] => {
+    const parts: RichPart[] = [];
+    let current: Block[] = [],
+      length = 0,
+      count = 0;
+    const flush = () => {
+      if (!current.length) return;
+      const joined = current.map((block) => block.lines.join("\n")).join("\n\n"),
+        markdown = richMarkdown(joined);
+      // Escaping can grow a part past the limit: split that part's source again, smaller in proportion.
+      if (markdown.length > limit && budget > 8) parts.push(...fit(joined, Math.floor((budget * limit * 0.9) / markdown.length)));
+      else parts.push({ source: joined, markdown });
+      current = [];
+      length = count = 0;
+    };
+    for (const block of blocksOf(text)) {
+      for (const piece of size(block.lines) > budget || block.count > blocks ? cut(block, budget, blocks) : [block]) {
+        const add = size(piece.lines) + 2;
+        if (current.length && (length + add > budget || count + piece.count > blocks)) flush();
+        current.push(piece);
+        length += add;
+        count += piece.count;
+      }
     }
-  }
-  flush();
-  // Escaping can grow a part past the limit: cut the source finer until every prepared part fits.
-  return parts.flatMap((part) =>
-    part.markdown.length > chars && chars > 1 ? splitRich(part.source, reserve, Math.floor(chars / 2), blocks) : [part],
-  );
+    flush();
+    return parts;
+  };
+  return fit(source, limit);
 }
