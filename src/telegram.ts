@@ -22,6 +22,7 @@ import {
 } from "./telegram-media.ts";
 import { describeAcceptance, type AcceptanceOutcome } from "./result-acceptance.ts";
 import { escapeHtml, htmlToPlain, markdownToTelegramHtml, splitTelegramHtml, splitTelegramCaption } from "./telegram-html.ts";
+import { blocksOf, richPlain, splitRich } from "./telegram-rich.ts";
 
 type ModelRole = "coordinator" | keyof Project["models"];
 type ModelSelection = { role: "coordinator"; choice: string } | { role: keyof Project["models"]; choice: string | null };
@@ -40,6 +41,8 @@ type DeliveryError = { at: number; method: string; description: string } & (
   | { kind: "api"; httpStatus: number; code: number; descriptionProvided: boolean }
   | { kind: "network" | "not-sent" | "incomplete-response" }
   | { kind: "attachment"; reason: AttachmentRefusal; seq: number; part: number }
+  /** Telegram refused a rich message (a 4xx format error or an unknown method); the same content went out as HTML. `seq` and `part` name a notice part. */
+  | { kind: "rich-rejected"; code: number; seq?: number; part?: number }
 );
 export type HeldOutcome = "resend" | "delivered";
 /** `thread`: the topic every part of the notice goes to; absent means the general thread. */
@@ -106,10 +109,13 @@ export class TelegramRequestNotSentError extends Error {}
 class TelegramError extends Error {
   code: number;
   retryAfter?: number;
-  constructor(message: string, code: number, retryAfter?: number) {
+  /** The Bot API's own description, set only when the answer was a well-formed error (`ok: false` with `error_code` and `description`). */
+  apiDescription?: string;
+  constructor(message: string, code: number, retryAfter?: number, apiDescription?: string) {
     super(message);
     this.code = code;
     this.retryAfter = retryAfter;
+    this.apiDescription = apiDescription;
   }
 }
 
@@ -189,6 +195,15 @@ const COMMANDS_RETRY_MS = [1000, 5000, 30_000, 120_000];
 const TOPIC_NAME_MAX = 128;
 const ARCHIVED_PREFIX = "📦 ";
 const TOPIC_GONE = /message thread not found|TOPIC_ID_INVALID|TOPIC_DELETED|TOPIC_CLOSED|topic (?:is )?(?:closed|deleted)/i;
+/** What Telegram says when it refuses rich content or does not know the rich method (an old Bot API server). */
+const RICH_NOT_SUPPORTED = /unknown method|method not found|message text is empty/i;
+/** Text entities and the rich format are the only things a rich send parses; other "can't parse" errors name another parameter. */
+const RICH_FORMAT = /\brich\b|rich_message|markdown|can(?:'t|not) parse entities/i;
+/** A 400 about the destination or the message being edited says nothing about the rich format, so the HTML copy would fail the same way. */
+const DESTINATION_REFUSED =
+  /not modified|to edit not found|chat not found|PEER_ID_INVALID|user is deactivated|bot was blocked|bot was kicked|not enough rights|reply message not found|message thread|BUTTON|reply markup/i;
+/** A rejected tag or parameter is quoted in the description; its name says nothing about the destination. */
+const unquoted = (description: string) => description.replace(/"[^"]*"/g, "");
 const sameTopic = (a: TopicRef, b: TopicRef) => a.projectId === b.projectId && a.chatId === b.chatId;
 const inThread = (thread?: number) => (thread === undefined ? {} : { message_thread_id: thread });
 const topicLabel = (project: string, chat: string) => `${project} · ${chat}`.replace(/[\uE000\uE001]/g, "");
@@ -304,6 +319,25 @@ export function startTelegram(options: {
     state.deliveryErrors = [...(state.deliveryErrors ?? []), error].slice(-20);
     persist();
   };
+  /** Only a well-formed Bot API error about the rich format or an unknown method proves no message was created; a bare 4xx, 5xx and network errors are uncertain and never fall back. */
+  const richRejected = (error: unknown): error is TelegramError =>
+    error instanceof TelegramError &&
+    (error.code === 400 || error.code === 404) &&
+    error.apiDescription !== undefined &&
+    (RICH_NOT_SUPPORTED.test(error.apiDescription) || RICH_FORMAT.test(error.apiDescription)) &&
+    !TOPIC_GONE.test(unquoted(error.message)) &&
+    !DESTINATION_REFUSED.test(unquoted(error.message));
+  const recordRichRejection = (error: TelegramError, method: string, where?: { seq: number; part: number }) =>
+    recordError({ kind: "rich-rejected", at: Date.now(), method, description: error.message, code: error.code, ...where });
+  const richOr = async <T>(method: string, rich: () => Promise<T>, html: () => Promise<T>): Promise<T> => {
+    try {
+      return await rich();
+    } catch (error) {
+      if (!richRejected(error)) throw error;
+      recordRichRejection(error, method);
+      return html();
+    }
+  };
   let closed = false,
     rejected = false,
     polling = false,
@@ -346,6 +380,7 @@ export function startTelegram(options: {
     const raw: unknown = await response.json().catch(() => null);
     const data = telegramResponse.Check(raw) ? raw : null;
     if (!data?.ok) {
+      const wellFormed = data?.ok === false && data.error_code !== undefined && data.description !== undefined;
       const description = redact(data?.description ?? `HTTP ${response.status}`, token, chatId),
         code = data?.error_code ?? response.status;
       recordError({
@@ -357,7 +392,12 @@ export function startTelegram(options: {
         description,
         descriptionProvided: data?.description !== undefined,
       });
-      throw new TelegramError(`Telegram ${method}: ${description}`, code, data?.parameters?.retry_after);
+      throw new TelegramError(
+        `Telegram ${method}: ${description}`,
+        code,
+        data?.parameters?.retry_after,
+        wellFormed ? data.description : undefined,
+      );
     }
     return data.result as T;
   }
@@ -380,12 +420,20 @@ export function startTelegram(options: {
   const routeHere = (): TopicRef | null => topicHere() ?? state.route;
   async function say(text: string, buttons: Button[][] = [], target?: Target) {
     if (!state.owner || (inbound.getStore() && inbound.getStore()!.owner !== state.owner.chatId)) return;
-    const sent = await call<{ message_id: number }>("sendMessage", {
-      chat_id: state.owner.chatId,
-      ...inThread(inboundThread()),
-      text: clip(text),
-      ...(buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {}),
-    });
+    const chat_id = state.owner.chatId,
+      thread = inThread(inboundThread()),
+      markup = buttons.length ? { reply_markup: { inline_keyboard: buttons } } : {};
+    const sent = await richOr(
+      "sendRichMessage",
+      () =>
+        call<{ message_id: number }>("sendRichMessage", {
+          chat_id,
+          ...thread,
+          rich_message: { markdown: richPlain(clip(text)) },
+          ...markup,
+        }),
+      () => call<{ message_id: number }>("sendMessage", { chat_id, ...thread, text: clip(text), ...markup }),
+    );
     if (target) state.messages[String(sent.message_id)] = target;
     persist();
   }
@@ -962,13 +1010,21 @@ export function startTelegram(options: {
   }
 
   /** Notice text is model Markdown, sent as Telegram HTML; the header and footer are ours, escaped. */
-  function format(notice: Notice): { text: string; buttons: Button[][] } {
-    const head =
-      `<b>${escapeHtml(`${notice.project} · ${notice.chat}`.replace(/[\uE000\uE001]/g, ""))}</b>\n${escapeHtml(`${LABEL[notice.kind]}${notice.kind === "result" || notice.kind === "question" || notice.kind === "pr" ? "" : `: ${notice.title}`}`.replace(/[\uE000\uE001]/g, ""))}\n\n` +
-      markdownToTelegramHtml(notice.text);
+  function format(notice: Notice): { head: string; foot: string; richHead: string; richFoot: string; buttons: Button[][] } {
+    const heading = `${notice.project} · ${notice.chat}`.replace(/[\uE000\uE001]/g, ""),
+      label =
+        `${LABEL[notice.kind]}${notice.kind === "result" || notice.kind === "question" || notice.kind === "pr" ? "" : `: ${notice.title}`}`.replace(
+          /[\uE000\uE001]/g,
+          "",
+        );
+    const head = `<b>${escapeHtml(heading)}</b>\n${escapeHtml(label)}\n\n`,
+      richHead = `**${richPlain(heading)}**  \n${richPlain(label)}\n\n`;
+    const hint = (text: string) => ({ foot: `\n\n<i>${text}</i>`, richFoot: `\n\n_${richPlain(text)}_` });
     if (notice.kind === "question")
       return {
-        text: head + "\n\n<i>Tap an answer, or reply to this message in your own words.</i>",
+        head,
+        richHead,
+        ...hint("Tap an answer, or reply to this message in your own words."),
         buttons: (notice.choices ?? []).map((choice) => [
           {
             text: choice.slice(0, 60),
@@ -977,7 +1033,9 @@ export function startTelegram(options: {
         ]),
       };
     return {
-      text: head + "\n\n<i>Reply to this message to write to this chat.</i>",
+      head,
+      richHead,
+      ...hint("Reply to this message to write to this chat."),
       buttons: notice.jobId && notice.mergeable ? approveButton(notice.projectId, notice.jobId) : [],
     };
   }
@@ -997,15 +1055,77 @@ export function startTelegram(options: {
     const extracted = extractTelegramMedia(notice.text);
     const formatted = format({ ...notice, text: extracted.markdown });
     const buttons = formatted.buttons;
-    let text = formatted.text.replace(/\uE000(\d+)\uE001/g, (_, index: string) => escapeHtml(extracted.media[Number(index)].caption));
+    let text = (formatted.head + markdownToTelegramHtml(extracted.markdown) + formatted.foot).replace(
+      /\uE000(\d+)\uE001/g,
+      (_, index: string) => escapeHtml(extracted.media[Number(index)].caption),
+    );
     if (extracted.media.length && Array.from(htmlToPlain(text)).length > 1024) {
       text = text.replace(/<i>[^<]*<\/i>$/, notice.kind === "question" ? "<i>Reply or choose an answer.</i>" : "<i>Reply to chat.</i>");
     }
     const plan: TelegramPart[] = [];
-    if (!extracted.media.length) {
+    // A cursor without a plan comes from a release that cut the HTML at 4096; resuming it must cut the same way.
+    const unplanned = state.sentPart?.seq === notice.seq && !state.sentPart.plan;
+    if (!extracted.media.length && unplanned) {
       for (const chunk of splitTelegramHtml(text)) plan.push({ kind: "text", text: chunk });
+    } else if (!extracted.media.length) {
+      const chunks = splitRich(extracted.markdown, { head: formatted.richHead.length, foot: formatted.richFoot.length });
+      if (!chunks.length) chunks.push({ source: "", markdown: "" });
+      chunks.forEach((chunk, index) => {
+        const last = index === chunks.length - 1;
+        plan.push({
+          kind: "text",
+          text: (index ? "" : formatted.head) + markdownToTelegramHtml(chunk.source) + (last ? formatted.foot : ""),
+          rich: (index ? "" : formatted.richHead) + chunk.markdown + (last ? formatted.richFoot : ""),
+        });
+      });
     } else {
-      const [caption = "", ...overflow] = splitTelegramCaption(text);
+      const short = notice.kind === "question" ? "Reply or choose an answer." : "Reply to chat.",
+        named = (value: string, plain: (caption: string) => string) =>
+          value.replace(/\uE000(\d+)\uE001/g, (_, index: string) => plain(extracted.media[Number(index)].caption));
+      const split = splitTelegramCaption(text);
+      let [caption = "", ...overflow] = split;
+      let richOverflow: TelegramPart[] | undefined;
+      if (overflow.length) {
+        // Attachment captions stay HTML; the text beyond the caption is rich again, cut at whole blocks.
+        const blocks = blocksOf(extracted.markdown),
+          html = (lead: string) => named(formatted.head + markdownToTelegramHtml(lead), escapeHtml);
+        let lead = 0;
+        while (
+          lead < blocks.length &&
+          Array.from(
+            htmlToPlain(
+              html(
+                blocks
+                  .slice(0, lead + 1)
+                  .map((block) => block.lines.join("\n"))
+                  .join("\n\n"),
+              ),
+            ),
+          ).length <= 1024
+        )
+          lead++;
+        if (lead < blocks.length && Array.from(htmlToPlain(html(""))).length <= 1024) {
+          const rest = blocks
+              .slice(lead)
+              .map((block) => block.lines.join("\n"))
+              .join("\n\n"),
+            chunks = splitRich(rest, { foot: `_${richPlain(short)}_`.length + 2, expand: (text) => named(text, richPlain) });
+          caption = html(
+            blocks
+              .slice(0, lead)
+              .map((block) => block.lines.join("\n"))
+              .join("\n\n"),
+          );
+          richOverflow = chunks.map((chunk, index): TelegramPart => {
+            const last = index === chunks.length - 1;
+            return {
+              kind: "text",
+              text: named(markdownToTelegramHtml(chunk.source), escapeHtml) + (last ? `\n\n<i>${short}</i>` : ""),
+              rich: chunk.markdown + (last ? `\n\n_${richPlain(short)}_` : ""),
+            };
+          });
+        }
+      }
       let album = extracted.media.length > 1 && !buttons.length;
       let total = 0;
       if (album)
@@ -1029,7 +1149,8 @@ export function startTelegram(options: {
         );
         index += refs.length;
       }
-      for (const chunk of overflow) plan.push({ kind: "text", text: chunk });
+      if (richOverflow) plan.push(...richOverflow);
+      else for (const chunk of overflow) plan.push({ kind: "text", text: chunk });
     }
     if (state.owner?.chatId !== startOwner) throw new Error("Telegram recipient changed during delivery");
     if (extracted.media.length && state.sentPart?.seq === notice.seq && !state.sentPart.plan && state.sentPart.parts > 0) {
@@ -1197,6 +1318,29 @@ export function startTelegram(options: {
           }
           delete sentPart.pendingMedia;
         }
+      } else if (part.rich !== undefined) {
+        try {
+          sent = [
+            await send((thread) =>
+              call<{ message_id: number }>("sendRichMessage", {
+                chat_id: chatId,
+                ...inThread(thread),
+                rich_message: { markdown: part.rich },
+                ...markup,
+                ...reply,
+              }),
+            ),
+          ];
+        } catch (error) {
+          if (!richRejected(error)) throw error;
+          recordRichRejection(error, "sendRichMessage", { seq: notice.seq, part: index });
+          // The rejection proves nothing was created; the plan now holds the HTML parts, so a retry or restart never tries rich again for this part.
+          parts.splice(index, 1, ...splitTelegramHtml(part.text).map((text): TelegramPart => ({ kind: "text", text })));
+          sentPart.plan = parts;
+          persist();
+          index--;
+          continue;
+        }
       } else {
         try {
           sent = [
@@ -1354,19 +1498,21 @@ export function startTelegram(options: {
 
   const progressLocks = new Map<string, Promise<unknown>>();
   const mark = { done: "✅", doing: "▶️", todo: "⬜" } as const;
-  function renderProgress(view: JobProgress): string {
+  function renderProgress(view: JobProgress): { html: string; rich: string } {
     const left = view.steps.filter((step) => step.status !== "done");
     const eta = view.etaMin ?? left.reduce((sum, step) => sum + step.estimateMin, 0);
     const done = view.steps.length - left.length;
-    return [
-      `<b>${escapeHtml(view.title.replace(/[\uE000\uE001]/g, ""))}</b>`,
-      ...view.steps.map(
-        (step) => `${mark[step.status]} ${escapeHtml(step.title)}${step.status === "done" ? "" : ` · ~${step.estimateMin} min`}`,
-      ),
-      left.length
-        ? `${done}/${view.steps.length} done · about ${Math.max(1, Math.round(eta))} min left`
-        : `${done}/${view.steps.length} done`,
-    ].join("\n");
+    const title = view.title.replace(/[\uE000\uE001]/g, ""),
+      lines = [
+        ...view.steps.map((step) => `${mark[step.status]} ${step.title}${step.status === "done" ? "" : ` · ~${step.estimateMin} min`}`),
+        left.length
+          ? `${done}/${view.steps.length} done · about ${Math.max(1, Math.round(eta))} min left`
+          : `${done}/${view.steps.length} done`,
+      ];
+    return {
+      html: [`<b>${escapeHtml(title)}</b>`, ...lines.map(escapeHtml)].join("\n"),
+      rich: `**${richPlain(title)}**  \n${richPlain(lines.join("\n"))}`,
+    };
   }
   /** Sends the Job's progress message once, then edits it in place; a deleted message is replaced. Updates for one Job run in order.
    *  Best-effort: never rejects, because the host calls it fire-and-forget; `call` records the delivery error. */
@@ -1374,7 +1520,7 @@ export function startTelegram(options: {
     const run = async () => {
       await topicsRead;
       if (!state.owner || !view.steps.length) return;
-      const text = renderProgress(view),
+      const { html: text, rich } = renderProgress(view),
         chat_id = state.owner.chatId,
         stored = (state.progress ??= {})[view.jobId],
         prior = stored?.chatId === chat_id ? stored : undefined;
@@ -1386,7 +1532,11 @@ export function startTelegram(options: {
       // A message sent to the general thread while the topic was unavailable is replaced once the topic exists.
       if (prior && (wanted === undefined || prior.thread === wanted)) {
         try {
-          await call("editMessageText", { chat_id, message_id: prior.messageId, text, parse_mode: "HTML" });
+          await richOr(
+            "editMessageText",
+            () => call("editMessageText", { chat_id, message_id: prior.messageId, rich_message: { markdown: rich } }),
+            () => call("editMessageText", { chat_id, message_id: prior.messageId, text, parse_mode: "HTML" }),
+          );
           if (state.progress?.[view.jobId] !== prior) return;
           prior.text = text;
           return persist();
@@ -1406,7 +1556,12 @@ export function startTelegram(options: {
         ref,
         name,
         wanted,
-        (at) => call<{ message_id: number }>("sendMessage", { chat_id, ...inThread(at), text, parse_mode: "HTML" }),
+        (at) =>
+          richOr(
+            "sendRichMessage",
+            () => call<{ message_id: number }>("sendRichMessage", { chat_id, ...inThread(at), rich_message: { markdown: rich } }),
+            () => call<{ message_id: number }>("sendMessage", { chat_id, ...inThread(at), text, parse_mode: "HTML" }),
+          ),
         (at) => (thread = at),
       );
       if (state.owner?.chatId !== chat_id) return;

@@ -87,6 +87,31 @@ for (const text of [
   "[Local](/etc/passwd)",
 ])
   assert.equal(extractTelegramMedia(text).media.length, 0);
+// telegram-failures.md 108, 112, 115: one CommonMark fence and code span scanner.
+const demoLink = `[x](${ref("demo.png")})`;
+for (const [text, count] of [
+  [`use \`\`\`x\`\`\` inline\n${demoLink}`, 1],
+  [`~~~\n~~~\`\n${demoLink}\n~~~`, 0],
+  [`\`\`\`\n\`\`\`x\n${demoLink}\n\`\`\``, 0],
+  [`\`\`\`python linenums\n${demoLink}\n\`\`\``, 0],
+  [`   ~~~ {.py a=1}\n${demoLink}\n  ~~~  \n${demoLink}`, 1],
+  [`\`\`\`js\`\n${demoLink}`, 1],
+  [`\\\`${demoLink}\\\``, 1],
+  [`\`\`a \` ${demoLink}\`\``, 0],
+  [`\`a\`\` ${demoLink}`, 1],
+  [`\`array[i\` then ${demoLink}`, 1],
+  [`# Heading \`\nExample: \`${demoLink}\``, 0],
+  [`- item \`\n- Example: \`${demoLink}\``, 0],
+  [`Example: \`first line\n2. ${demoLink}\``, 0],
+  [`- a \`\n2. ${demoLink}\``, 1],
+  [`Example: \`first line\n01. ${demoLink}\``, 1],
+  [`Example: \`first line\n001) ${demoLink}\``, 1],
+  [`Example: \`first line\n0000000001. ${demoLink}\``, 0],
+  [`Example: \`first line\n10. ${demoLink}\``, 0],
+  [`\`example\n${demoLink}\``, 0],
+  [`~~~\r${demoLink}\r~~~`, 0],
+])
+  assert.equal(extractTelegramMedia(text).media.length, count, JSON.stringify(text));
 const fakeCredential = "999999999:FAKE_CREDENTIAL_FOR_REDACTION_ONLY";
 assert.equal(
   redactTelegramError(
@@ -96,7 +121,8 @@ assert.equal(
   ),
   'offset 17; https://api.telegram.org/bot[token]/sendMediaGroup; encoded=[token]; destination [chat]; "chat_id":[chat]',
 );
-let fault = null,
+let richOn = false,
+  fault = null,
   gate = null,
   updates = [],
   sends = [],
@@ -147,6 +173,10 @@ const server = createServer(async (req, res) => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     return reply({ ok: true, result: { id: 1, has_topics_enabled: meTopics } });
   }
+  // Rich messages are covered in telegram-jobs-unit.mjs; here Telegram answers an unknown method, so every text part takes the HTML path.
+  if (method === "sendRichMessage" && !richOn) return reply({ ok: false, error_code: 404, description: "Not Found: method not found" });
+  if (method === "editMessageText" && input.rich_message)
+    return reply({ ok: false, error_code: 400, description: "Bad Request: message text is empty" });
   attempts.push({ method, input });
   // TDLib check_message_group_message_contents requires uniform placement even on items without captions.
   if (method === "sendMediaGroup" && new Set(input.media.map((item) => item.show_caption_above_media ?? false)).size > 1)
@@ -501,6 +531,74 @@ try {
   );
   assert(refused.every((e) => !JSON.stringify(e).includes(root)));
 
+  // 100: an attachment caption stays HTML, but the text beyond it is a rich message again, so a table after the caption still renders.
+  richOn = true;
+  const TABLE = "| a | b |\n|:--|--:|\n| 1 | 2 |";
+  reset(`![A](${ref("demo.png")})\n\n${"Intro sentence. ".repeat(90)}\n\n${TABLE}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.equal(sends[0].input.parse_mode, "HTML");
+  assert.ok(Array.from(htmlToPlain(sends[0].input.caption)).length <= 1024);
+  assert.ok(sends[1].input.rich_message.markdown.includes(TABLE));
+  assert.match(sends[1].input.rich_message.markdown, /Reply to chat/);
+  // No block fits the caption: the caption is the header alone and the whole text, table included, is rich.
+  reset(`${"Intro sentence. ".repeat(90)}\n\n${TABLE}\n\n![A](${ref("demo.png")})`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.includes(TABLE));
+  // 114: a long first paragraph after an attachment is rich as well, never HTML.
+  reset(`![A](${ref("demo.png")}) ${"Long sentence. ".repeat(120)}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.includes("Long sentence."));
+  // 117: attachment labels that grow when escaped still send the overflow as rich.
+  reset(`![${"*".repeat(15000)}](${ref("demo.png")})\n\n${"Long sentence. ".repeat(120)}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.length > 1500 && sends[1].input.rich_message.markdown.length <= 32768);
+  assert.ok(sends[1].input.rich_message.markdown.includes("Long sentence."));
+  // 118: one label too long to ever fit a message is cut, so its overflow is still one rich message.
+  reset(`![${"*".repeat(17000)}](${ref("demo.png")})\n\n${"Long sentence. ".repeat(120)}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.length <= 32768);
+  // A link inside a fence whose first inner line merely starts with the fence characters is code, not an attachment.
+  reset(`~~~sh\n~~~suffix\n![A](${ref("demo.png")})\n~~~`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendRichMessage"],
+  );
+  assert.equal(extractTelegramMedia(`~~~sh\n~~~suffix\n[x](${ref("demo.png")})\n~~~`).media.length, 0);
+  assert.equal(
+    extractTelegramMedia(`~~~~sh\n~~~\n[x](${ref("demo.png")})\n~~~~`).media.length,
+    0,
+    "a shorter line does not close a longer fence",
+  );
+  assert.equal(extractTelegramMedia(`~~~\r\nx\r\n~~~\r\n[x](${ref("demo.png")})`).media.length, 1, "CRLF fences close");
+  richOn = false;
+
   // 89: an album with one refused item falls back to single files and records only the refused one.
   reset(`![A](${ref("demo.png")}) ![B](${ref("batch")}) ![C](${scopedRef(foreignScope, "shot.png")})`);
   start();
@@ -714,7 +812,7 @@ try {
     assert.equal(state.held[0].seq, 1);
     assert.equal(state.held[0].sentPart.parts, 0);
     assert.equal(state.held[0].sentPart.plan[0].kind, "album");
-    assert.equal(state.deliveryErrors.at(-1).kind, code === 0 ? "network" : "incomplete-response");
+    assert.equal(state.deliveryErrors.findLast((e) => e.method !== "sendRichMessage").kind, code === 0 ? "network" : "incomplete-response");
     assert.deepEqual(
       (await bridge.snapshot()).held.map((item) => ({ seq: item.seq, remainingParts: item.remainingParts })),
       [{ seq: 1, remainingParts: 1 }],
