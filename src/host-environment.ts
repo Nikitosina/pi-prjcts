@@ -116,7 +116,24 @@ export function reservedAgentVariable(name: string): boolean {
   return (
     hostOwned(name) ||
     /^(PI_|NODE_|DYLD_|LD_|BASH|ZSH)/.test(name) ||
-    ["PATH", "SHELL", "IFS", "ENV", "ZDOTDIR", "GIT_DIR", "GIT_WORK_TREE", "UID", "EUID", "PPID", "HOSTNAME", "OSTYPE"].includes(name)
+    [
+      "PATH",
+      "SHELL",
+      "IFS",
+      "ENV",
+      "ZDOTDIR",
+      "GIT_DIR",
+      "GIT_WORK_TREE",
+      "UID",
+      "EUID",
+      "PPID",
+      "HOSTNAME",
+      "OSTYPE",
+      "RANDOM",
+      "LINENO",
+      "SECONDS",
+      "OPTIND",
+    ].includes(name)
   );
 }
 

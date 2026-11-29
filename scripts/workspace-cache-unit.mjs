@@ -67,6 +67,8 @@ for (const bad of [
   "LD_PRELOAD",
   "BASH_VERSION",
   "UID",
+  "RANDOM",
+  "LINENO",
 ])
   assert.match(cacheEnvError([bad]) ?? "", /host/i, bad);
 for (const bad of ["lower", "1ABC", "A-B", "", "A".repeat(65)]) assert.match(cacheEnvError([bad]) ?? "", /name/i, bad);
