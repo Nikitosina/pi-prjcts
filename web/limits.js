@@ -108,12 +108,16 @@ export function mountLimits(host) {
 
   /** Starts the host's Cursor sign-in and opens Cursor's page. The host says on topic `limits` when it ends; nothing polls. */
   async function connectCursor() {
+    const was = epoch;
     const started = await host()
       .call("cursor-connect")
       .catch((error) => ({ state: "failed", loginUrl: null, error: error.message }));
-    const cursor = state.limits?.find((item) => item.provider === "cursor");
-    if (cursor) cursor.connect = started;
-    emit("limits");
+    // After a host switch the row belongs to another host; the sign-in the owner started still needs its page.
+    if (was === epoch) {
+      const cursor = state.limits?.find((item) => item.provider === "cursor");
+      if (cursor) cursor.connect = started;
+      emit("limits");
+    }
     if (/^https?:\/\//i.test(started.loginUrl)) window.open(started.loginUrl, "_blank", "noopener,noreferrer");
   }
 

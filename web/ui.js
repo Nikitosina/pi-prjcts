@@ -67,13 +67,15 @@ export function mountUi(host) {
     if (queued) return;
     await readUi();
   }
+  let reads = 0; // only the newest read lands: A → B → A must not end on the first read of A
   async function readUi() {
-    const target = host();
+    const target = host(),
+      mine = ++reads;
     const result = await target.call("ui-get").catch((error) => {
       fail(error);
       return null;
     });
-    if (target !== host()) return;
+    if (target !== host() || mine !== reads) return;
     if (result) {
       state.uiRevision = result.revision;
       apply(normalize(result.ui));
@@ -123,6 +125,8 @@ export function mountUi(host) {
     epoch++;
     queued = 0;
     state.uiRevision = null;
+    // The new host's last copy, or the defaults, at once: nothing of the previous host's document stays while the read runs or after it fails.
+    apply(normalize(local()));
     void readUi();
   });
   // System theme follows the OS while the page is open.

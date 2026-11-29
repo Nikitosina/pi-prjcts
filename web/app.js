@@ -57,7 +57,7 @@ const plugins = mountPlugins(client);
 mountSidebar(client);
 const review = mountReview(client);
 const workers = mountWorkers(client, chat, media);
-const prompts = mountPrompts(client, openHost);
+const prompts = mountPrompts(openHost);
 const settings = mountSettings(openHost, client, ui, statusline, prompts, limits, plugins);
 const hostagent = mountHostagent(openHost, chat, media);
 const palette = mountPalette(client);
@@ -95,15 +95,17 @@ let changes = null;
 
 // ---------------------------------------------------------------------------------------------------------------- selection
 
-async function select(projectId, chatId = "main", { keepFocus = false, host: preferred = null } = {}) {
+/** Opens a chat; false when nothing was selected (an unknown project, or unsaved Settings input the owner kept). `force` is for a host that
+ * is gone: its Settings cannot save anything any more, so nothing asks. */
+async function select(projectId, chatId = "main", { keepFocus = false, host: preferred = null, force = false } = {}) {
   const host = hostOf(projectId, preferred ?? state.host);
-  if (!projectId || !host) return;
+  if (!projectId || !host) return false;
   const sameProject = projectId === state.projectId && host === state.host;
   if (sameProject && chatId === state.chatId && state.view) {
     if (!keepFocus) leaveFocus();
-    return;
+    return true;
   }
-  if (!mayRedrawSettings()) return;
+  if (!force && !mayRedrawSettings()) return false;
   const switching = host !== openHost();
   state.generation++;
   state.host = host;
@@ -123,6 +125,7 @@ async function select(projectId, chatId = "main", { keepFocus = false, host: pre
   paintCrumbs();
   if (!sameProject) watch(projectId, host);
   await refreshAll();
+  return true;
 }
 /** The selected project's change stream, on its own host; a host coming back online opens it again at once. */
 function watch(projectId, host) {
@@ -157,7 +160,7 @@ on("hosts", () => {
     state.projectId &&
     !groups.some((group) => group.client === state.host && group.projects.some((item) => item.id === state.projectId))
   ) {
-    if (state.projects[0]) void select(state.projects[0].id, "main");
+    if (state.projects[0]) void select(state.projects[0].id, "main", { force: true });
     else {
       const url = new URL(location.href);
       url.searchParams.delete("project");
@@ -606,11 +609,10 @@ on("open-host", async ({ group, view }) => {
       paintHostPickers();
       return toast(online(group) ? `${group.name} has no project to open yet.` : `${group.name} is not online.`);
     }
-    await select(first.id, "main", { host: group.client });
-    if (state.host !== group.client) return paintHostPickers(); // unsaved Settings input kept the open chat
+    if (!(await select(first.id, "main", { host: group.client }))) return paintHostPickers();
   }
   if (view === "agent") toggleHostAgent(true);
-  else openSettings();
+  else if (!settingsOpen()) openSettings(); // open Settings already followed the switch; a second paint would drop what was typed since
 });
 addEventListener("pagehide", () => changes?.stop());
 void start();

@@ -250,14 +250,14 @@ try {
         const closeSettings = () =>
           q(`document.querySelector('#settings').open && document.querySelector('#settings [data-cmd="settings"]').click()`);
 
-        // 41: the group menu opens that host's first project, then its Settings
+        // 41: the group menu opens that host's first project, then its Settings, on this page: a reload would drop the mark
+        await q(`window.__samePage = true`);
         await menuItem(ids.work, "Settings");
         await expect(
-          "41 group menu Settings opens Work Mac",
-          `document.body.dataset.ready === '1' && ${settingsOn("work")} && ${onHost("work")}`,
+          "41 group menu Settings opens Work Mac in place",
+          `window.__samePage === true && document.body.dataset.ready === '1' && ${settingsOn("work")} && ${onHost("work")}`,
         );
         await page.shot("settings-switcher", { force: true });
-        await q(`window.__samePage = true`);
 
         // 38, 39, 43: a local chat after Work Mac's Settings: the status line, the address and Settings name this machine
         await closeSettings();
@@ -311,8 +311,8 @@ try {
         await page.shot("follow-home-agent", { force: true });
         await menuItem(ids.work, "Host agent");
         await expect(
-          "40 41 group menu Host agent reaches Work Mac",
-          `${agentOn("work")} && ${onHost("work")} && !${transcript}.includes('Home Mac done')`,
+          "40 41 group menu Host agent reaches Work Mac in place",
+          `window.__samePage === true && ${agentOn("work")} && ${onHost("work")} && !${transcript}.includes('Home Mac done')`,
         );
         await openProject("local");
         await expect(
@@ -333,7 +333,7 @@ try {
         bookmark.searchParams.set("panel", "settings");
         await page.navigate(bookmark.href);
         await expect(
-          "43 a Home Mac bookmark opens its Settings",
+          "43 baseline, as before: a Home Mac bookmark opens its Settings",
           `document.body.dataset.ready === '1' && ${settingsOn("home")} && ${onHost("home")}`,
         );
         await closeSettings();

@@ -1,7 +1,7 @@
 // Host agent drawer: the owner's agent over the whole host (docs/ui2-contract.md "Host agent requests"), with pending approvals
 // as Approve / Deny cards and its own model, thinking and tools. Follows `ui_focus` frames from the host change feed (routed in
 // by app.js through onHostTopic). When the host could not open its Host agent, the drawer shows the host's reason. `host()` is the open
-// chat's host: a switch drops the previous host's transcript, stream, settings and approvals, and keeps the composer text.
+// chat's host: a switch drops the previous host's transcript, stream, settings and approvals, and shows the new host's composer draft.
 import { uuid } from "./api.js";
 import { clip, esc, markdown, oneLine, shortModel } from "./format.js";
 import { emit, fail, inline, on, state, toast } from "./state.js";
@@ -88,11 +88,14 @@ export function mountHostagent(host, chat, media) {
     tierList = [];
     approvals = [];
     error = "";
+    available = null;
+    delete drawer.dataset.available;
     paintApprovals();
     paintModel();
-    if (!isOpen()) return void loadApprovals();
+    // Drawn closed too: reopening before the new host answers must not show the previous host's transcript.
     forgetReveals(HOST_SCOPE, body);
     paint();
+    if (!isOpen()) return void loadApprovals();
     if (!settingsBox.hidden) paintSettings();
     void loadHostAgent();
     if (!settingsBox.hidden) void loadModels();
@@ -427,8 +430,10 @@ export function mountHostagent(host, chat, media) {
   // ---------------------------------------------------------------------------------------------------------------- composer
 
   // One draft per host, stored on this tab's own input only; a successful send removes it if it still holds exactly the sent text.
-  // A host switch shows the new host's draft; the previous host keeps its own.
+  // A host switch shows the new host's draft; the previous host keeps its own, and a send in flight there goes on.
   let draftKey = null;
+  const sending = new Map(); // draft key → the text its send took, until that send settles
+  const paintSending = () => (sending.has(draftKey) ? (form.dataset.sending = "1") : delete form.dataset.sending);
   function grow() {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
@@ -436,8 +441,11 @@ export function mountHostagent(host, chat, media) {
   function showDraft() {
     draftKey = hostAgentDraftKey(host().storagePrefix);
     const stored = loadDraft(draftKey);
-    input.value = stored?.text ?? "";
-    if (stored) input.setSelectionRange(stored.caret, stored.caret);
+    // The stored copy of a text still being sent stays out of the box, as it did when it was sent.
+    const shown = stored && stored.text !== sending.get(draftKey) ? stored : null;
+    input.value = shown?.text ?? "";
+    if (shown) input.setSelectionRange(shown.caret, shown.caret);
+    paintSending();
     requestAnimationFrame(grow);
   }
   showDraft();
@@ -458,25 +466,30 @@ export function mountHostagent(host, chat, media) {
       text = raw.trim(),
       key = draftKey,
       target = host();
-    if (!text || !available || form.dataset.sending === "1") return;
-    form.dataset.sending = "1";
+    if (!text || !available || sending.has(key)) return;
+    sending.set(key, raw);
+    paintSending();
     input.value = "";
     grow();
     const rev = await draftRevision(key, raw);
+    const settled = () => {
+      sending.delete(key);
+      paintSending();
+    };
     try {
       await target.call("host-agent-send", { requestId: uuid(), text });
     } catch (reason) {
       // The page moved to another host meanwhile: the refused text goes back to its own host's draft.
-      if (target !== host()) {
+      if (key !== draftKey) {
         await restoreDraft(key, raw, rev, raw);
-        delete form.dataset.sending;
+        settled();
         return fail(reason);
       }
       // The Host agent has no bubble to keep a refused text: it joins what the composer and the stored draft hold now, replacing neither.
       input.value = joinDraft(input.value, raw);
       grow();
       await restoreDraft(key, raw, rev, input.value);
-      delete form.dataset.sending;
+      settled();
       // "has no model" / "not in the model catalog": say it where the owner is looking and open the model picker.
       if (/model/i.test(reason.message ?? "")) {
         error = reason.message;
@@ -492,7 +505,7 @@ export function mountHostagent(host, chat, media) {
     } catch (reason) {
       fail(reason);
     } finally {
-      delete form.dataset.sending;
+      settled();
     }
   });
   async function resetHostAgent() {

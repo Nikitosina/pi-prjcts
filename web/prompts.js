@@ -6,8 +6,8 @@
 import { esc, tokens } from "./format.js";
 import { state } from "./state.js";
 
-// The Host agent's own prompt lives on the open chat's host (`host()`); every other profile belongs to the selected project's host.
-export function mountPrompts(client, host) {
+// The open chat's host (`host()`) owns the Host agent's prompt and the selected project's prompts alike.
+export function mountPrompts(host) {
   const estimate = (text) => Math.ceil(text.length / 4);
   const narrow = matchMedia("(max-width: 760px)");
   const OBJECTIVE = "objective"; // the Project instructions row; never a block id (built-ins are named, customs are `custom:<slug>`)
@@ -15,29 +15,51 @@ export function mountPrompts(client, host) {
 
   // ---------------------------------------------------------------------------------------------------------------- host
 
-  const clientFor = (target) => (target === "host" ? host() : client);
-  const where = (target) => (target === "host" ? {} : { projectId: state.projectId });
-  /** The whole ordered list with the revision it was read at. A built-in sends text only when it differs from its default. */
-  const saveBlocks = (target, revision, blocks) =>
-    clientFor(target).call("prompt-blocks-set", {
-      ...where(target),
-      target,
-      revision,
-      blocks: blocks.map((item) =>
-        item.kind === "custom"
-          ? { id: item.id, name: item.name, enabled: item.enabled, text: item.text }
-          : { id: item.id, enabled: item.enabled, ...(item.edited ? { text: item.text } : {}) },
-      ),
-    });
-  /** The assembled prompt for the next use; `active` only says whether a running conversation already has it. */
-  const render = (profile) =>
-    clientFor(profile).call("prompt-render", {
-      ...where(profile),
-      profile,
-      ...(profile === "worker" ? { workerMode: workerMode === "task" ? "task" : "job" } : {}),
-      // Only the coordinator's prompt is per chat; the host refuses chatId for every other profile.
-      ...(profile === "coordinator" && state.chatId !== "main" ? { chatId: state.chatId } : {}),
-    });
+  /** The requests and drafts of one Prompt section: bound to the host, project and chat it opened on, so a write that ends after a switch
+   * lands, and clears its draft, where it started. */
+  function scope() {
+    const at = host(),
+      { projectId, chatId } = state;
+    const where = (target) => (target === "host" ? {} : { projectId });
+    /** The whole ordered list with the revision it was read at. A built-in sends text only when it differs from its default. */
+    const saveBlocks = (target, revision, blocks) =>
+      at.call("prompt-blocks-set", {
+        ...where(target),
+        target,
+        revision,
+        blocks: blocks.map((item) =>
+          item.kind === "custom"
+            ? { id: item.id, name: item.name, enabled: item.enabled, text: item.text }
+            : { id: item.id, enabled: item.enabled, ...(item.edited ? { text: item.text } : {}) },
+        ),
+      });
+    /** The assembled prompt for the next use; `active` only says whether a running conversation already has it. */
+    const render = (profile) =>
+      at.call("prompt-render", {
+        ...where(profile),
+        profile,
+        ...(profile === "worker" ? { workerMode: workerMode === "task" ? "task" : "job" } : {}),
+        // Only the coordinator's prompt is per chat; the host refuses chatId for every other profile.
+        ...(profile === "coordinator" && chatId !== "main" ? { chatId } : {}),
+      });
+    // Project instructions are one text for every role, so their draft is per project, not per target.
+    const draftKey = (target, id) =>
+      `${at.storagePrefix}pi-ui2-prompt-draft:${target === "host" ? "host" : projectId}:${id === OBJECTIVE ? "project" : target}:${id}`;
+    function readDraft(target, id) {
+      try {
+        return JSON.parse(localStorage.getItem(draftKey(target, id)) ?? "null");
+      } catch {
+        return null;
+      }
+    }
+    function writeDraft(target, id, draft) {
+      try {
+        if (draft) localStorage.setItem(draftKey(target, id), JSON.stringify(draft));
+        else localStorage.removeItem(draftKey(target, id));
+      } catch {}
+    }
+    return { at, projectId, where, saveBlocks, render, readDraft, writeDraft };
+  }
   const isStale = (error) => /revision/i.test(String(error?.message ?? error));
   const ADOPTS = {
     "next-message": "Applies from your next message; a running turn is not interrupted.",
@@ -60,30 +82,12 @@ export function mountPrompts(client, host) {
       .replace(/^-+|-+$/g, "")
       .slice(0, 40) || "block";
 
-  // ---------------------------------------------------------------------------------------------------------------- drafts
-
-  // Project instructions are one text for every role, so their draft is per project, not per target.
-  const draftKey = (target, id) =>
-    `${clientFor(target).storagePrefix}pi-ui2-prompt-draft:${target === "host" ? "host" : state.projectId}:${id === OBJECTIVE ? "project" : target}:${id}`;
-  function readDraft(target, id) {
-    try {
-      return JSON.parse(localStorage.getItem(draftKey(target, id)) ?? "null");
-    } catch {
-      return null;
-    }
-  }
-  function writeDraft(target, id, draft) {
-    try {
-      if (draft) localStorage.setItem(draftKey(target, id), JSON.stringify(draft));
-      else localStorage.removeItem(draftKey(target, id));
-    } catch {}
-  }
-
   // ---------------------------------------------------------------------------------------------------------------- section
 
   /** Renders the Prompt section of settings profile `profile` into `body`; `say`/`sayFail` report next to the header. Returns
    * `back()` for Esc and `refresh()` for writes from elsewhere. */
   async function promptSection(body, alive, { profile, say, sayFail }) {
+    const { at, projectId, where, saveBlocks, render, readDraft, writeDraft } = scope();
     let target,
       model,
       rendered,
@@ -102,10 +106,10 @@ export function mountPrompts(client, host) {
         next = profile,
         sides = SIDES[next] ?? [];
       const result = await Promise.all([
-        clientFor(next).call("prompt-blocks-get", { ...where(next), target: next }),
+        at.call("prompt-blocks-get", { ...where(next), target: next }),
         render(profile),
-        next === "host" ? null : client.call("settings-snapshot", { id: state.projectId }),
-        ...sides.map((side) => clientFor(side).call("prompt-blocks-get", { ...where(side), target: side })),
+        next === "host" ? null : at.call("settings-snapshot", { id: projectId }),
+        ...sides.map((side) => at.call("prompt-blocks-get", { ...where(side), target: side })),
       ]);
       if (mine !== reads) return;
       target = next;
@@ -306,9 +310,9 @@ ${conflict ? `<div class="pb-conflict" role="alert"><span>Changed elsewhere sinc
       if (id === OBJECTIVE)
         ok = await commit(
           () =>
-            client.call("settings-update", {
-              id: state.projectId,
-              confirm: state.projectId,
+            at.call("settings-update", {
+              id: projectId,
+              confirm: projectId,
               expectedRevision: settings.revision,
               changes: { objective: now.text },
             }),
