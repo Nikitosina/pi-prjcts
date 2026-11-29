@@ -23,7 +23,10 @@ export class AttachmentError extends Error {
 }
 export type MediaRef = { ref: string; caption: string };
 export type TelegramPart =
-  { kind: "text"; text: string } | { kind: "media"; ref: string; caption: string } | { kind: "album"; refs: string[]; caption: string };
+  /** `text` is Telegram HTML; `rich` is the same content as rich Markdown, tried first until Telegram rejects it. */
+  | { kind: "text"; text: string; rich?: string }
+  | { kind: "media"; ref: string; caption: string }
+  | { kind: "album"; refs: string[]; caption: string };
 
 // Code examples stay text; only artifact links attach files. Image syntax is consumed even for unsafe URLs.
 export function extractTelegramMedia(markdown: string): { markdown: string; media: MediaRef[] } {

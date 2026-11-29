@@ -20,7 +20,9 @@ let calls = [],
   gate = null,
   commandFaults = ["502", "429", "network"],
   topicsFlag = false,
-  nextThread = 900;
+  nextThread = 900,
+  richMode = "off",
+  richFault = null;
 const server = createServer(async (req, res) => {
   const chunks = [];
   for await (const chunk of req) chunks.push(chunk);
@@ -32,8 +34,19 @@ const server = createServer(async (req, res) => {
     const batch = updates.splice(0);
     return reply({ ok: true, result: batch });
   }
+  const isRich = method === "sendRichMessage" || (method === "editMessageText" && input.rich_message);
+  // Rich messages are off until a case turns them on: Telegram answers an unknown method with 404 and an edit without text with 400.
+  if (isRich && richMode === "off")
+    return method === "sendRichMessage"
+      ? reply({ ok: false, error_code: 404, description: "Not Found: method not found" }, 404)
+      : reply({ ok: false, error_code: 400, description: "Bad Request: message text is empty" }, 400);
   const entry = { method, input };
   calls.push(entry);
+  if (isRich && richFault) {
+    const { code, description } = richFault;
+    richFault = null;
+    return reply({ ok: false, error_code: code, description }, code);
+  }
   if (method === "setMyCommands" && commandFaults.length) {
     const fault = commandFaults.shift();
     if (fault === "network") return req.socket.destroy();
@@ -60,8 +73,9 @@ const server = createServer(async (req, res) => {
   }
   if (method === "getMe") return reply({ ok: true, result: { id: 1, username: "b", has_topics_enabled: topicsFlag } });
   if (method === "createForumTopic") return reply({ ok: true, result: { message_thread_id: ++nextThread } });
-  entry.id = method === "sendMessage" ? ++nextId : undefined;
-  reply({ ok: true, result: method === "sendMessage" ? { message_id: entry.id } : true });
+  const sends = method === "sendMessage" || method === "sendRichMessage";
+  entry.id = sends ? ++nextId : undefined;
+  reply({ ok: true, result: sends ? { message_id: entry.id } : true });
 });
 await new Promise((done) => server.listen(0, "127.0.0.1", done));
 process.env.PI_PROJECTS_TELEGRAM_API = `http://127.0.0.1:${server.address().port}`;
@@ -495,6 +509,174 @@ try {
   });
   const pressed = await until(() => calls.find((c) => c.method === "sendMessage"));
   assert.equal(pressed.input.message_thread_id, progressThread, "the reply to a press stays in the topic");
+  // Rich messages (telegram-failures.md 90-99): text goes out as rich Markdown, with the same topic, buttons and reply routing.
+  const { richMarkdown, splitRich } = await import("../src/telegram-rich.ts");
+  assert.equal(richMarkdown("costs $5 and $10, $HOME"), "costs \\$5 and \\$10, \\$HOME");
+  assert.equal(
+    richMarkdown("a == b, x || y, <u>raw</u> and </b> and <!-- c -->"),
+    "a =\\= b, x |\\| y, \\<u>raw\\</u> and \\</b> and \\<!-- c -->",
+  );
+  assert.equal(richMarkdown("keep \\$5 and `$x == y || z` and 1 < 2"), "keep \\$5 and `$x == y || z` and 1 < 2");
+  assert.equal(richMarkdown("| a || b |\n|---|---|\n| $1 | == |"), "| a || b |\n|---|---|\n| \\$1 | =\\= |");
+  assert.equal(richMarkdown("```math\n$x$ == 1\n```"), "```text\n$x$ == 1\n```");
+  assert.equal(richMarkdown("one\ntwo\n\n- a\n- b\n\n# H\nlast"), "one  \ntwo\n\n- a\n- b\n\n# H\nlast");
+  const pipes = "```sh\necho a || b | grep $X ==\n| not | a table |\n```";
+  assert.equal(richMarkdown(`before\n${pipes}\nafter`), `before\n${pipes}\nafter`);
+  const richCalls = () => calls.filter((c) => c.method === "sendRichMessage");
+  const richErrors = async () => (await bridge.snapshot()).deliveryErrors.filter((e) => e.kind === "rich-rejected");
+  const stored = () => JSON.parse(readFileSync(join(root, "telegram.json")));
+  const TABLE = "| a | b |\n|:--|--:|\n| 1 | 2 |";
+  richMode = "on";
+  await sleep(300);
+  calls = [];
+  notices.push(
+    notice(4, {
+      jobId: "j4",
+      mergeable: true,
+      text: `# Plan\n\n${TABLE}\n\nCosts $5 and $10, run echo $HOME\n\n${pipes}\n\n- [x] done\n- [ ] todo`,
+    }),
+  );
+  await bridge.flush();
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage"],
+    "a table, heading and code go out as one rich message",
+  );
+  const rich = calls[0].input;
+  assert.equal(rich.chat_id, OWNER);
+  assert.equal(rich.message_thread_id, progressThread, "the rich message stays in the chat's topic");
+  assert.equal(rich.reply_markup.inline_keyboard[0][0].text, "Approve", "the button stays");
+  assert.equal(rich.text, undefined);
+  assert.equal(rich.parse_mode, undefined);
+  const markdown = rich.rich_message.markdown;
+  assert.match(markdown, /^\*\*P · Main\*\*/);
+  for (const part of ["# Plan\n", TABLE, "Costs \\$5 and \\$10, run echo \\$HOME", pipes, "- [x] done\n- [ ] todo"])
+    assert.ok(markdown.includes(part), `rich markdown keeps ${JSON.stringify(part)}`);
+  assert.deepEqual(stored().messages[String(calls[0].id)], { projectId: "p", chatId: "main" }, "replies to the rich message route");
+
+  // A reply to a rich message reaches its chat, and the acknowledgement is rich too, with the text as written.
+  const routed = [];
+  dispatch = async (input) => (routed.push(input), {});
+  calls = [];
+  notices.push(notice(5, { projectId, project: "Notify", text: "Reply **here**" }));
+  await bridge.flush();
+  const replyTo = calls.find((c) => c.method === "sendRichMessage");
+  assert.deepEqual(stored().messages[String(replyTo.id)], { projectId, chatId: "main" });
+  updates.push({
+    update_id: ++updateId,
+    message: {
+      message_id: updateId,
+      chat: { id: OWNER, type: "private" },
+      text: "answer $5 == ok",
+      reply_to_message: { message_id: replyTo.id },
+    },
+  });
+  const ack = await until(() => calls.find((c) => c.method === "sendRichMessage" && c.input.rich_message.markdown.includes("Sent to")));
+  assert.deepEqual(
+    routed.map((r) => [r.action, r.id, r.text]),
+    [["message", projectId, "answer $5 == ok"]],
+  );
+  assert.equal(ack.input.rich_message.markdown, "Sent to Notify \u00b7 Main\\.");
+
+  // Rejected rich: the same part goes once as HTML, one typed error, and the next notice tries rich again.
+  calls = [];
+  richFault = { code: 400, description: "Bad Request: can't parse rich message" };
+  notices.push(notice(6, { text: "**bold** FALLBACK" }));
+  await bridge.flush();
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage", "sendMessage"],
+  );
+  assert.equal(calls[1].input.parse_mode, "HTML");
+  assert.match(calls[1].input.text, /<b>bold<\/b> FALLBACK/);
+  assert.equal(calls[1].input.message_thread_id, progressThread);
+  const rejected = (await richErrors()).filter((e) => e.seq === 6);
+  assert.equal(rejected.length, 1);
+  assert.deepEqual([rejected[0].method, rejected[0].code, rejected[0].seq, rejected[0].part], ["sendRichMessage", 400, 6, 0]);
+  calls = [];
+  notices.push(notice(7, { text: "NEXT rich" }));
+  await bridge.flush();
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage"],
+  );
+  richFault = { code: 404, description: "Not Found: method not found" };
+  calls = [];
+  notices.push(notice(8, { text: "UNKNOWN method" }));
+  await bridge.flush();
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage", "sendMessage"],
+    "an unknown method falls back too",
+  );
+
+  // A server error or a dropped connection is not a rejection: no HTML copy, the retry sends the rich message again.
+  calls = [];
+  richFault = { code: 502, description: "Bad Gateway" };
+  notices.push(notice(9, { text: "FIVEXX once" }));
+  await bridge.flush();
+  await until(() => richCalls().length === 2);
+  await sleep(150);
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage", "sendRichMessage"],
+    "the 5xx is retried as rich, never as HTML",
+  );
+  assert.equal((await richErrors()).filter((e) => e.seq === 9).length, 0, "a 5xx records no rich rejection");
+
+  // Progress: the first message is rich, an edit uses rich_message, a rejected edit falls back to an HTML edit of the same message.
+  calls = [];
+  await bridge.progress(progressFor("j5", "Rich $job"));
+  await bridge.progress({ ...progressFor("j5", "Rich $job"), steps: [{ title: "Step", status: "done", estimateMin: 5 }] });
+  assert.deepEqual(
+    calls.map((c) => c.method),
+    ["sendRichMessage", "editMessageText"],
+  );
+  assert.equal(calls[0].input.message_thread_id, progressThread);
+  assert.match(calls[0].input.rich_message.markdown, /^\*\*Rich \\\$job\*\*/);
+  assert.equal(calls[1].input.message_id, calls[0].id);
+  assert.equal(calls[1].input.text, undefined);
+  assert.match(calls[1].input.rich_message.markdown, /1\/1 done/);
+  calls = [];
+  richFault = { code: 400, description: "Bad Request: can't parse rich message" };
+  await bridge.progress({ ...progressFor("j5", "Rich $job"), steps: [{ title: "Step", status: "todo", estimateMin: 5 }] });
+  assert.deepEqual(
+    calls.map((c) => [c.method, c.input.parse_mode ?? null]),
+    [
+      ["editMessageText", null],
+      ["editMessageText", "HTML"],
+    ],
+  );
+  assert.equal(calls[1].input.message_id, calls[0].input.message_id);
+
+  // Limits: 32768 characters and 500 blocks, not 4096; a fence or a table is never cut.
+  const prose = (lines) => Array.from({ length: lines }, (_, i) => `line ${String(i).padStart(4, "0")} ${"x".repeat(90)}`).join("\n\n");
+  const send = async (seq, text) => {
+    calls = [];
+    notices.push(notice(seq, { text }));
+    await bridge.flush();
+    return richCalls().map((c) => c.input.rich_message.markdown);
+  };
+  const one = await send(10, prose(80));
+  assert.equal(one.length, 1, "8000 characters are one rich message");
+  assert.ok(one[0].length > 4096 && calls.every((c) => c.method === "sendRichMessage"));
+  const wide = await send(11, prose(400));
+  assert.ok(wide.length === 2 && wide.every((m) => m.length <= 32768), `40000 characters split in two: ${wide.map((m) => m.length)}`);
+  assert.ok(wide[0].length > 30000, "the first part is filled up to the limit");
+  const items = (n) => Array.from({ length: n }, (_, i) => `- item ${i}`).join("\n");
+  const many = await send(12, items(600));
+  const blocks = many.map((m) => m.split("\n").filter((l) => l.startsWith("- ")).length);
+  assert.ok(many.length === 2 && blocks.every((n) => n <= 500) && blocks[0] > 400, `600 items split by the block limit: ${blocks}`);
+  const code = Array.from({ length: 200 }, (_, i) => `c${i} ${"y".repeat(95)} | $`).join("\n");
+  const fenced = await send(13, `${prose(150)}\n\n\`\`\`sh\n${code}\n\`\`\`\n\n${prose(2)}`);
+  assert.ok(fenced.length >= 2);
+  for (const part of fenced)
+    assert.equal(part.split("\n").filter((l) => l.startsWith("```")).length % 2, 0, "every fence is closed in its part");
+  assert.equal(fenced.filter((part) => part.includes("c0 ") || part.includes("c199 ")).length, 1, "the fence is whole in one part");
+  const rows = Array.from({ length: 300 }, (_, i) => `| r${i} | v |`).join("\n");
+  const tables = await send(14, `${prose(250)}\n\n| k | v |\n|---|---|\n${rows}\n`);
+  assert.ok(tables.length >= 2);
+  assert.ok(tables.filter((part) => part.includes("| r0 |") && part.includes("| r299 |")).length === 1, "the table is whole in one part");
   console.log("telegram-jobs-unit ok");
 } finally {
   bridge.close();

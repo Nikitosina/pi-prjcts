@@ -147,6 +147,10 @@ const server = createServer(async (req, res) => {
     await new Promise((resolve) => setTimeout(resolve, 150));
     return reply({ ok: true, result: { id: 1, has_topics_enabled: meTopics } });
   }
+  // Rich messages are covered in telegram-jobs-unit.mjs; here Telegram answers an unknown method, so every text part takes the HTML path.
+  if (method === "sendRichMessage") return reply({ ok: false, error_code: 404, description: "Not Found: method not found" });
+  if (method === "editMessageText" && input.rich_message)
+    return reply({ ok: false, error_code: 400, description: "Bad Request: message text is empty" });
   attempts.push({ method, input });
   // TDLib check_message_group_message_contents requires uniform placement even on items without captions.
   if (method === "sendMediaGroup" && new Set(input.media.map((item) => item.show_caption_above_media ?? false)).size > 1)
@@ -714,7 +718,7 @@ try {
     assert.equal(state.held[0].seq, 1);
     assert.equal(state.held[0].sentPart.parts, 0);
     assert.equal(state.held[0].sentPart.plan[0].kind, "album");
-    assert.equal(state.deliveryErrors.at(-1).kind, code === 0 ? "network" : "incomplete-response");
+    assert.equal(state.deliveryErrors.findLast((e) => e.method !== "sendRichMessage").kind, code === 0 ? "network" : "incomplete-response");
     assert.deepEqual(
       (await bridge.snapshot()).held.map((item) => ({ seq: item.seq, remainingParts: item.remainingParts })),
       [{ seq: 1, remainingParts: 1 }],
