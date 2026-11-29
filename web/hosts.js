@@ -153,7 +153,7 @@ function routed(id) {
   return (typeof id === "string" && hostOf(id, state.host)) || state.host || localHost;
 }
 const pathProject = (path) =>
-  new URL(path, location.origin).searchParams.get("project") ?? /^\/(?:artifacts|uploads)\/([^/]+)\//.exec(path)?.[1] ?? undefined;
+  new URL(path, location.origin).searchParams.get("project") ?? /^\/artifacts\/([^/]+)\//.exec(path)?.[1] ?? undefined;
 /** The client of project views. A project id in the input or path picks its host; anything else goes to the selected project's host. */
 export const projectHost = {
   call: (action, input, signal) => routed(input?.projectId ?? input?.id).call(action, input, signal),

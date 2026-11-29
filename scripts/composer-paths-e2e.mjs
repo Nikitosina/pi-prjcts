@@ -6,9 +6,18 @@ import { deflateSync } from "node:zlib";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { createKit, say } from "./lib/e2e-kit.mjs";
+import { call, createKit, say } from "./lib/e2e-kit.mjs";
 
-const kit = await createKit("composer-paths", { handler: ({ user }) => say(`ACK ${user.slice(0, 80)}`) });
+const model = { reads: [] };
+const kit = await createKit("composer-paths", {
+  handler: ({ user, results }) => {
+    // READ-ATTACH: the coordinator reads the first attachment named in its message block, the way a real one would.
+    const ref = /artifact:([0-9a-f-]{36})\/(attachments\/[^\n]+)$/m.exec(user);
+    if (/READ-ATTACH/.test(user) && ref && !results.length) return call("projects_artifact_read", { threadId: ref[1], path: ref[2] });
+    if (results.length) model.reads.push(results[0]);
+    return say(`ACK ${user.slice(0, 80)}`);
+  },
+});
 const { check, rpc } = kit;
 kit.initRepo();
 
@@ -99,7 +108,6 @@ await kit.run(async () => {
   const many = await ev(`__send("drop", { "text/uri-list": ${JSON.stringify(`${targetUrl}\r\nfile:///tmp/second%20file.txt\r\n`)} })`);
   check("P11 several files go on their own lines", many.value === `two files: ${target}\n/tmp/second file.txt`, many);
 
-  const uploadsBefore = (await rpc({ action: "upload-list", id })).length;
   await ev(`__draft("draft stays", 5)`);
   const attached = await ev(`__send("drop", { "text/uri-list": ${JSON.stringify(targetUrl)} }, "отчёт 100%.txt")`);
   check(
@@ -162,6 +170,8 @@ await kit.run(async () => {
     const file = (name, type, content) => new File([typeof content === "string" && type === "image/png" ? bytes(content) : content], name, { type });
     window.__file = file;
     window.__png = ${JSON.stringify(pngBase64)};
+    window.__png2 = ${JSON.stringify(png(97, 64).toString("base64"))};
+    window.__png3 = ${JSON.stringify(png(98, 64).toString("base64"))};
     window.__files = (specs) => { const dt = new DataTransfer(); for (const [n, t, c] of specs) dt.items.add(file(n, t, c)); return dt; };
     window.__zone = () => { const zone = document.querySelector('#chat-view .drop-zone'); return !!zone && zone.dataset.active === "1" && getComputedStyle(zone).visibility !== "hidden"; };
     window.__over = (kind, types, target = '#chat-view') => {
@@ -178,7 +188,7 @@ await kit.run(async () => {
     };
     window.__chips = () => [...document.querySelectorAll('#attach-tray .attach-chip')].map((n) => ({
       state: n.dataset.state, name: n.querySelector('.attach-name')?.textContent, meta: n.querySelector('.attach-meta')?.textContent,
-      thumb: !!n.querySelector('img.attach-thumb'), remove: n.querySelector('.attach-remove')?.getAttribute('aria-label'), error: n.querySelector('.attach-error')?.textContent ?? '' }));
+      thumb: !!n.querySelector('img.attach-thumb'), badge: n.querySelector('.num-badge')?.getAttribute('aria-label') ?? '', remove: n.querySelector('.attach-remove')?.getAttribute('aria-label'), error: n.querySelector('.attach-error')?.textContent ?? '' }));
     window.__sendState = () => ({ blocked: document.querySelector('#composer .send').getAttribute('aria-disabled') === 'true', note: document.querySelector('#attach-note')?.innerText ?? '' });
     const send = XMLHttpRequest.prototype.send;
     window.__held = [];
@@ -275,7 +285,7 @@ await kit.run(async () => {
   await beat(1500);
 
   // A7: refusals are inline, named, keep the text, and do not hold back the good file of the same drop.
-  const before = (await rpc({ action: "upload-list", id })).length;
+  const before = kit.attachmentFiles(id).length;
   await ev(
     `__dropFiles([["big.txt", "text/plain", new Uint8Array(21 * 1048576)], ["blob.bin", "", new Uint8Array([0, 1, 2, 255, 254, 0, 7])], ["ok.json", "application/json", '{"ok":true}']])`,
   );
@@ -293,8 +303,7 @@ await kit.run(async () => {
   );
   check(
     "A7 the draft text survived and the oversized file never reached the host",
-    (await ev(`document.querySelector('#composer-input').value`)) === "please read these" &&
-      (await rpc({ action: "upload-list", id })).length === before + 1,
+    (await ev(`document.querySelector('#composer-input').value`)) === "please read these" && kit.attachmentFiles(id).length === before + 1,
   );
   await page.shot("13-refused");
   await beat(2200);
@@ -371,9 +380,18 @@ await kit.run(async () => {
     sentDom,
   );
   check(
-    "A9 the host holds both uploads in the message",
-    JSON.stringify(sent).includes("a plan.md") && JSON.stringify(sent).includes("upload "),
+    "A9/S2 the host holds both files in the message, each named by its artifact ref",
+    JSON.stringify(sent).includes("a plan.md") && JSON.stringify(sent).includes("artifact:"),
     sent,
+  );
+  const onDisk = kit.attachmentFiles(id);
+  check(
+    "S1/S3 the files sit in one chat's artifacts folder, and the project has no uploads, hits or Knowledge entries for them",
+    onDisk.length >= 2 &&
+      new Set(onDisk.map((file) => file.scope)).size === 1 &&
+      (await rpc({ action: "upload-list", id })).length === 0 &&
+      !JSON.stringify(await rpc({ action: "search", id, query: "plan" })).includes('"source":"upload"'),
+    { onDisk, uploads: await rpc({ action: "upload-list", id }) },
   );
   check(
     "A9 the composer is empty after the send",
@@ -391,7 +409,7 @@ await kit.run(async () => {
     const real = HTMLAnchorElement.prototype.click; HTMLAnchorElement.prototype.click = function () { made.push({ download: this.download, href: this.href.slice(0, 5) }); };
     chip.click(); for (let i = 0; i < 40 && !made.length; i++) await new Promise((r) => setTimeout(r, 50)); HTMLAnchorElement.prototype.click = real; return made; })()`);
   check(
-    "A10 a file chip downloads the upload under its own name",
+    "A10/S11 a file chip downloads the attachment from the artifact route under its own name",
     download[0]?.download === "a plan.md" && download[0].href === "blob:",
     download,
   );
@@ -411,7 +429,7 @@ await kit.run(async () => {
     `Object.keys(localStorage).filter((k) => k.startsWith("pi-pending-send:")).map((k) => JSON.parse(localStorage.getItem(k)))`,
   );
   check(
-    "A11 the stored handle keeps the upload ids and the file list",
+    "A11 the stored handle keeps the attachment ids and the file list",
     handle.length === 1 && handle[0].attachments?.length === 1 && handle[0].files?.[0]?.filename === "only.txt",
     handle,
   );
@@ -440,6 +458,80 @@ await kit.run(async () => {
       (await rpc({ action: "show", id })).messages.filter((m) => JSON.stringify(m).includes("only.txt")).length === 1,
   );
 
+  // N/S7/S2: numbered images, a removed chip's file is deleted and the rest renumber, the sent message and the coordinator's read.
+  await ev(
+    `__dropFiles([["one.png", "image/png", __png], ["two.png", "image/png", __png2], ["three.png", "image/png", __png3], ["brief.md", "text/markdown", "# Brief"]])`,
+  );
+  await page.waitFor(`__chips().length === 4 && __chips().every((c) => c.state === "ready")`, "N chips ready");
+  check(
+    "N3 several images carry badges Image 1..3 in attach order and the file none",
+    JSON.stringify((await ev(`__chips()`)).map((c) => c.badge)) === JSON.stringify(["Image 1", "Image 2", "Image 3", ""]),
+    await ev(`__chips()`),
+  );
+  const heldBefore = kit.attachmentFiles(id).length;
+  await ev(`__remove(1)`);
+  await page.waitFor(`__chips().length === 3`, "N4 a chip removed");
+  check(
+    "N4 removing the second image renumbers the third live",
+    JSON.stringify((await ev(`__chips()`)).map((c) => [c.name, c.badge])) ===
+      JSON.stringify([
+        ["one.png", "Image 1"],
+        ["three.png", "Image 2"],
+        ["brief.md", ""],
+      ]),
+    await ev(`__chips()`),
+  );
+  await kit.eventually(() => kit.attachmentFiles(id).length === heldBefore - 1, "S7 the removed chip's file is gone from artifacts");
+  check(
+    "S7 the removed file is gone and the others stay",
+    !kit.attachmentFiles(id).some((f) => f.name === "two.png") && kit.attachmentFiles(id).some((f) => f.name === "three.png"),
+  );
+  await ev(`__dropFiles([["two.png", "image/png", __png2]])`);
+  await page.waitFor(`__chips().length === 4 && __chips().every((c) => c.state === "ready")`, "N two.png back");
+  await ev(`__draft("READ-ATTACH compare the first image with the second and fix the bug", 10)`);
+  await page.shot("30-numbered-chips");
+  await ev(`document.documentElement.dataset.theme = "light"`);
+  await kit.delay(300);
+  await page.shot("31-numbered-chips-light");
+  await ev(`document.documentElement.dataset.theme = "claude"`);
+  await ev(`document.querySelector('#composer').requestSubmit()`);
+  await page.waitFor(`document.querySelectorAll('#feed .msg.owner .num-badge').length >= 3`, "N3 numbered thumbnails in the sent message");
+  const badges = await ev(
+    `[...document.querySelectorAll('#feed .msg.owner')].at(-1) && [...[...document.querySelectorAll('#feed .msg.owner')].filter((m) => m.querySelector('.num-badge')).at(-1).querySelectorAll('.num-badge')].map((b) => b.getAttribute('aria-label'))`,
+  );
+  check(
+    "N3 the sent message shows Image 1..3 badges",
+    JSON.stringify(badges) === JSON.stringify(["Image 1", "Image 2", "Image 3"]),
+    badges,
+  );
+  await page.waitFor(
+    `document.querySelectorAll('#feed .msg.owner .thumb-num .media-img').length >= 4 && !document.querySelector('.msg.pending')`,
+    "N thumbnails load from the artifact route",
+  );
+  await kit.delay(600);
+  await page.shot("32-numbered-sent");
+  const block = JSON.stringify((await rpc({ action: "show", id })).messages.filter((m) => m.origin === "owner").at(-1));
+  check(
+    "N1 the block labels the images in attach order and leaves the file unnumbered",
+    /Image 1 · image[^"]*one\.png/.test(block) &&
+      /Image 2 · image[^"]*three\.png/.test(block) &&
+      /Image 3 · image[^"]*two\.png/.test(block) &&
+      /- text · \d+ bytes · artifact:[^"]*brief\.md/.test(block),
+    block,
+  );
+  await page.waitFor(`document.querySelector('#feed').innerText.includes("ACK READ-ATTACH")`, "the coordinator answered");
+  check(
+    "S2/N5 the coordinator read the attachment with projects_artifact_read from its chat's folder",
+    model.reads.some((r) => /attachments\//.test(r) && /"ref":"artifact:/.test(r) && !/Unknown thread/.test(r)),
+    model.reads,
+  );
+  await page.viewport(390, 800, true);
+  await kit.delay(500);
+  await page.shot("33-numbered-sent-narrow");
+  check("N4 the sent badges fit at 390 px", await ev(`document.documentElement.scrollWidth <= innerWidth`));
+  await page.viewport(1280, 900, false);
+  await kit.delay(300);
+
   // A12: the Host agent has no project: no paperclip, and a drop explains itself.
   check(
     "A12 the Host agent composer has no paperclip",
@@ -456,8 +548,10 @@ await kit.run(async () => {
 
   // Dark/light and a phone width, with a chip row on screen.
   const stage = async () => {
-    await ev(`__dropFiles([["a plan.md", "text/markdown", "# Plan"], ["shot.png", "image/png", __png]])`);
-    await page.waitFor(`__chips().length === 2 && __chips().every((c) => c.state === "ready")`, "chips for the shots");
+    await ev(
+      `__dropFiles([["a plan.md", "text/markdown", "# Plan"], ["shot.png", "image/png", __png], ["shot2.png", "image/png", __png2]])`,
+    );
+    await page.waitFor(`__chips().length === 3 && __chips().every((c) => c.state === "ready")`, "chips for the shots");
     await ev(`__draft("Please compare these two", 25); document.querySelector("#toasts").replaceChildren()`);
   };
   await stage();

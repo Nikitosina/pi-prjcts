@@ -1,7 +1,9 @@
 import { inbox } from "./inbox.ts";
 import { evidence } from "./evidence.ts";
 import { openDurableProject, type DurableProjectRuntime, type DurableSubmissionState } from "./durable-runtime.ts";
-import { attachmentImageCopies, listUploads } from "./uploads.ts";
+import { attachmentImageCopies, modelParts } from "./chat-attachments.ts";
+import { listUploads } from "./uploads.ts";
+import { chatArtifactScope } from "./artifacts.ts";
 import { skillNames } from "./coordinator-skills.ts";
 import { recordInvokedSkill } from "./skill-profiles.ts";
 import { plugins } from "./plugins.ts";
@@ -74,17 +76,14 @@ async function recoverUnadmitted(owner: DurableProjectRuntime, project: Project)
         // The images that went in with the saved content are the ones that go in now; a missing one leaves the message unconfirmed.
         if (job.delivery!.content.length > 120_000) continue;
         if (job.delivery!.images === undefined && job.attachments?.length) continue;
-        const images = attachmentImageCopies(dir, job.delivery!.images, true);
+        const images = await attachmentImageCopies(dir, chatArtifactScope(project.id, chatId), job.attachments, job.delivery!.images, true);
         if (images.length !== (job.delivery!.images?.length ?? 0)) continue;
-        await owner.admit(
-          images.length ? [{ type: "text", text: job.delivery!.content }, ...images.map(({ part }) => part)] : job.delivery!.content,
-          {
-            requestId: job.id,
-            origin: job.origin === "telegram" ? "telegram" : undefined,
-            chatId: job.chatId,
-            title: job.text,
-          },
-        );
+        await owner.admit(modelParts(job.delivery!.content, images), {
+          requestId: job.id,
+          origin: job.origin === "telegram" ? "telegram" : undefined,
+          chatId: job.chatId,
+          title: job.text,
+        });
       }
       const held = jobById(project.id, job.id) ?? job;
       finishGrant(dir, held);

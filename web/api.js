@@ -232,9 +232,9 @@ function hostClient(transport) {
         (fetch) => requestAction(fetch, action, input, signal),
       );
     },
-    /** Stores `file` as an upload of the project (the host that lists it owns it); resolves to the upload record. A tunnel gives no progress. */
-    upload(projectId, file, { onProgress, signal } = {}) {
-      const path = `/upload?project=${encodeURIComponent(projectId)}`,
+    /** Stores `file` on the host that owns the project: as a project upload, or with `chat` as an attachment in that chat's artifacts. Resolves to the record. A tunnel gives no progress. */
+    upload(projectId, file, { chat, onProgress, signal } = {}) {
+      const path = `/upload?project=${encodeURIComponent(projectId)}${chat ? `&chat=${encodeURIComponent(chat)}` : ""}`,
         headers = { "x-filename": encodeURIComponent(file.name || "pasted file") };
       if (transport.local) return localUpload(path, headers, file, { onProgress, signal });
       return run(false, signal, async (fetch) => {

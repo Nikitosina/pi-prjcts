@@ -123,8 +123,11 @@ try {
 
       // A14: a file dropped on a remote chat is uploaded through the tunnel to the remote host, sent with the message, and shown from there.
       await guarded("remote attachment", async () => {
-        const names = (kit) =>
-          kit.rpc({ action: "upload-list", id: kit === remote ? remoteProject : localProject }).then((list) => list.map((u) => u.filename));
+        const names = async (kit) => {
+          const project = kit === remote ? remoteProject : localProject;
+          const uploads = (await kit.rpc({ action: "upload-list", id: project })).map((u) => u.filename);
+          return [...uploads, ...(await kit.attachmentFiles(project).map((file) => file.name))];
+        };
         await openProject(hostId, "Remote drafts", "seed remote");
         await q(`(() => { const dt = new DataTransfer(); dt.items.add(new File(["over the relay"], "relay note.txt", { type: "text/plain" }));
           document.querySelector('#composer').dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true })); })()`);
@@ -133,7 +136,7 @@ try {
           "A14 chip ready over the tunnel",
         );
         check(
-          "A14 the upload is on the remote host and not on the local one",
+          "A14 the attachment is in the remote host's chat artifacts and not on the local one",
           (await names(remote)).includes("relay note.txt") && !(await names(local)).includes("relay note.txt"),
           { remote: await names(remote), local: await names(local) },
         );

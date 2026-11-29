@@ -4,7 +4,7 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createServer, request } from "node:http";
 import { createHash, randomUUID } from "node:crypto";
-import { mkdirSync, realpathSync, writeFileSync, createWriteStream } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, realpathSync, writeFileSync, createWriteStream } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -287,6 +287,18 @@ export async function createKit(name, { env: extraEnv = {}, handler = () => unde
     await kit.stopHost();
     kit.startHost();
     await kit.waitHost();
+  };
+
+  /** Composer attachments on disk: `{ scope, id, name }` for every file under `<project>/artifacts/<scope>/attachments/<id>/`. */
+  kit.attachmentFiles = (projectId) => {
+    const base = join(dirs.home, projectId, "artifacts"),
+      found = [];
+    for (const scope of existsSync(base) ? readdirSync(base, { withFileTypes: true }).filter((entry) => entry.isDirectory()) : [])
+      try {
+        for (const id of readdirSync(join(base, scope.name, "attachments")))
+          for (const name of readdirSync(join(base, scope.name, "attachments", id))) found.push({ scope: scope.name, id, name });
+      } catch {}
+    return found;
   };
 
   // Project helpers.

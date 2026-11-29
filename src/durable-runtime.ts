@@ -71,7 +71,7 @@ import {
 } from "./skill-profiles.ts";
 import { readOnlyCodeTools } from "./durable-code-tools.ts";
 import { cleanupWorktrees, worktreeInventory, type WorktreeInventory, type WorktreeItem } from "./worktree-maintenance.ts";
-import { coordinatorArtifactTools, ensureArtifactDir } from "./artifacts.ts";
+import { chatArtifactScope, coordinatorArtifactTools, ensureArtifactDir } from "./artifacts.ts";
 import { approvals } from "./approvals.ts";
 import { ownerApprovalTool } from "./host-agent-tools.ts";
 import { coordinatorRoutineTools } from "./routine-tools.ts";
@@ -1020,7 +1020,14 @@ export async function openDurableProject(input: {
       isCoordinator: (id) => coordinatorIds.has(id),
       threads: async () => {
         if (!harness) return [];
-        return (await jobs.snapshot(harness)).agents.map((agent) => ({ threadId: agent.id, role: agent.role, task: agent.title }));
+        const agents = (await jobs.snapshot(harness)).agents.map((agent) => ({ threadId: agent.id, role: agent.role, task: agent.title }));
+        // A chat's own artifacts folder holds the owner's composer attachments and what the coordinator itself saved.
+        const chats = (await chatList()).map((chat) => ({
+          threadId: chatArtifactScope(project.id, chat.id),
+          role: "coordinator",
+          task: `Chat ${chat.title}: owner attachments and coordinator files`,
+        }));
+        return [...agents, ...chats];
       },
     });
     // Dangerous host actions go to the owner (approvals.ts); the host posts the outcome back to the asking chat.

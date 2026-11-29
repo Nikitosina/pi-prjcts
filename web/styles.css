@@ -4858,6 +4858,30 @@ table.hotkeys tr.clash td {
   gap: 6px;
   margin: 0;
 }
+.thumb-num {
+  position: relative;
+  display: inline-flex;
+  max-width: 100%;
+}
+/* "Image N": the number the owner's words and the model's input use for a picture; shown only when a message has several. */
+.num-badge {
+  position: absolute;
+  top: 4px;
+  left: 4px;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 9px;
+  background: var(--accent);
+  color: var(--on-accent);
+  box-shadow: 0 0 0 2px var(--raised);
+  font: 600 11px/1 var(--mono);
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
 .upload-thumb .media-img {
   max-width: min(100%, 240px);
   max-height: 160px;

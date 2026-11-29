@@ -1,8 +1,132 @@
 // Unit: which Finder drops and pastes supply a full local path (web/path-drop.js). Failure cases: composer-paths-failures.md.
 import assert from "node:assert/strict";
 import { PathSource, pathsFromTransfer } from "../web/path-drop.js";
-import { MAX_FILES, parseAttachments, refusalFor } from "../web/attachments.js";
+import { MAX_FILES, imageNumbers, parseAttachments, refusalFor, sentFilesHtml } from "../web/attachments.js";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { deflateSync } from "node:zlib";
+import { attachmentImageCopies, attachmentMessage, deleteAttachment, modelParts, saveAttachment } from "../src/chat-attachments.ts";
+import { chatArtifactScope, listArtifacts } from "../src/artifacts.ts";
 
+const [A, B, C, D, SCOPE] = ["1", "2", "3", "4", "5"].map(
+  (n) => `${n.repeat(8)}-${n.repeat(4)}-${n.repeat(4)}-${n.repeat(4)}-${n.repeat(12)}`,
+);
+const HEADER = "[Attached files: stored in this chat's artifacts folder /x. Read one with projects_artifact_read.]";
+
+const crcTable = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+const crc = (bytes) => ~bytes.reduce((c, b) => crcTable[(c ^ b) & 255] ^ (c >>> 8), 0xffffffff) >>> 0;
+function png(width, height) {
+  const chunk = (type, data) => {
+    const body = Buffer.concat([Buffer.from(type), data]),
+      head = Buffer.alloc(4),
+      tail = Buffer.alloc(4);
+    head.writeUInt32BE(data.length);
+    tail.writeUInt32BE(crc(body));
+    return Buffer.concat([head, body, tail]);
+  };
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(width, 0);
+  header.writeUInt32BE(height, 4);
+  header.set([8, 2, 0, 0, 0], 8);
+  const rows = Buffer.alloc((width * 3 + 1) * height);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk("IHDR", header),
+    chunk("IDAT", deflateSync(rows)),
+    chunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+const withHome = async (run) => {
+  const root = mkdtempSync(join(tmpdir(), "chat-attachments-"));
+  try {
+    await run(root, chatArtifactScope("11111111-1111-1111-1111-111111111111", "main"));
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+};
+const hostCases = [
+  [
+    "S3/S4 an attachment lands under its chat's artifacts, is named by an artifact ref, and the type, size and name checks hold",
+    () =>
+      withHome(async (root, scope) => {
+        const record = saveAttachment(root, scope, { filename: "notes.md", bytes: Buffer.from("# hi") });
+        assert.equal(record.ref, `artifact:${scope}/attachments/${record.id}/notes.md`);
+        assert.deepEqual(
+          listArtifacts(root, scope).files.map((file) => file.path),
+          [`attachments/${record.id}/notes.md`],
+        );
+        assert.equal(
+          saveAttachment(root, scope, { filename: "notes.md", bytes: Buffer.from("# hi") }).id,
+          record.id,
+          "S10 same file, same attachment",
+        );
+        assert.notEqual(
+          chatArtifactScope("11111111-1111-1111-1111-111111111111", "main"),
+          chatArtifactScope("11111111-1111-1111-1111-111111111111", scope),
+        );
+        assert.throws(() => saveAttachment(root, scope, { filename: "../x.txt", bytes: Buffer.from("x") }), /plain file name/);
+        assert.throws(() => saveAttachment(root, scope, { filename: "e.txt", bytes: Buffer.alloc(0) }), /empty/);
+        assert.throws(() => saveAttachment(root, scope, { filename: "big.txt", bytes: Buffer.alloc(20 * 1024 * 1024 + 1, 97) }), /20 MiB/);
+        assert.throws(() => saveAttachment(root, scope, { filename: "b.bin", bytes: Buffer.from([0, 1, 2, 255, 254]) }), /Unsupported/);
+        assert.equal(listArtifacts(root, scope).files.length, 1, "S4 a refused file is never stored");
+        deleteAttachment(root, scope, record.id);
+        assert.equal(listArtifacts(root, scope).files.length, 0);
+      }),
+  ],
+  [
+    "N1/N2/S5 several images are labelled in attach order in the block and before each image the model sees; a PDF or text takes no number",
+    () =>
+      withHome(async (root, scope) => {
+        const one = saveAttachment(root, scope, { filename: "one.png", bytes: png(40, 30) }),
+          note = saveAttachment(root, scope, { filename: "n.txt", bytes: Buffer.from("note") }),
+          two = saveAttachment(root, scope, { filename: "two.png", bytes: png(41, 30) }),
+          pdf = saveAttachment(root, scope, { filename: "d.pdf", bytes: Buffer.from("%PDF-1.4 x") });
+        const ids = [one.id, note.id, two.id, pdf.id];
+        const { content, images } = await attachmentMessage(root, scope, "compare", ids, true);
+        assert.match(content, /^compare\n\n\[Attached files: stored in this chat's artifacts folder /);
+        assert.match(content, /- Image 1 · image · \d+ bytes · reduced copy attached · artifact:\S+\/one\.png/);
+        assert.match(content, /- text · 4 bytes · artifact:\S+\/n\.txt/);
+        assert.match(content, /- Image 2 · image · \d+ bytes · reduced copy attached · artifact:\S+\/two\.png/);
+        assert.match(content, /- pdf · 10 bytes · artifact:\S+\/d\.pdf/);
+        assert.match(content, /A PDF has no extracted text/);
+        assert.deepEqual(
+          images.map((image) => [image.id, image.label]),
+          [
+            [one.id, "Image 1"],
+            [two.id, "Image 2"],
+          ],
+        );
+        const parts = modelParts(content, images);
+        assert.deepEqual(
+          parts.map((part) => (part.type === "image" ? "image" : part.text === content ? "message" : part.text)),
+          ["message", "Image 1", "image", "Image 2", "image"],
+        );
+        const again = await attachmentImageCopies(root, scope, ids, [one.id, two.id], true);
+        assert.deepEqual(
+          again.map((image) => image.label),
+          ["Image 1", "Image 2"],
+          "S8 a retry rebuilds the same labels",
+        );
+        const plain = await attachmentMessage(root, scope, "x", ids, false);
+        assert.equal(plain.images.length, 0, "S5 a model without images gets none");
+        assert.match(plain.content, /- Image 1 · image · \d+ bytes · artifact:/);
+        assert.doesNotMatch(plain.content, /reduced copy attached/);
+        const single = await attachmentMessage(root, scope, "x", [one.id, note.id], true);
+        assert.doesNotMatch(single.content, /Image 1/, "one image is not numbered");
+        assert.deepEqual(
+          modelParts(single.content, single.images).map((part) => part.type),
+          ["text", "image"],
+        );
+        deleteAttachment(root, scope, note.id);
+        assert.match((await attachmentMessage(root, scope, "x", [note.id], true)).content, /- deleted attachment /);
+      }),
+  ],
+];
 const transfer = ({ data = {}, files = 0 } = {}) => ({
   types: [...Object.keys(data), ...(files ? ["Files"] : [])],
   files: { length: files },
@@ -117,14 +241,15 @@ const cases = [
     () =>
       assert.deepEqual(
         parseAttachments(
-          "Look at these\n\n[Attached files: project uploads; read with projects_upload_read, find with projects_search]\n- a · b <i>.png · image · 2048 bytes · upload 11111111-1111-1111-1111-111111111111 · image attached (reduced copy)\n- notes.md · text · 12 bytes · upload 22222222-2222-2222-2222-222222222222\n- deleted upload 33333333-3333-3333-3333-333333333333",
+          `Look at these\n\n${HEADER}\n- Image 1 · image · 2048 bytes · reduced copy attached · artifact:${SCOPE}/attachments/${A}/a · b <i>.png\n- Image 2 · image · 7 bytes · artifact:${SCOPE}/attachments/${B}/c.png\n- text · 12 bytes · artifact:${SCOPE}/attachments/${C}/notes.md\n- deleted attachment ${D}`,
         ),
         {
           text: "Look at these",
           files: [
-            { id: "11111111-1111-1111-1111-111111111111", filename: "a · b <i>.png", kind: "image", size: 2048 },
-            { id: "22222222-2222-2222-2222-222222222222", filename: "notes.md", kind: "text", size: 12 },
-            { id: "33333333-3333-3333-3333-333333333333", filename: "deleted upload", kind: "missing", size: 0 },
+            { id: A, filename: "a · b <i>.png", kind: "image", size: 2048, ref: `${SCOPE}/attachments/${A}/a · b <i>.png` },
+            { id: B, filename: "c.png", kind: "image", size: 7, ref: `${SCOPE}/attachments/${B}/c.png` },
+            { id: C, filename: "notes.md", kind: "text", size: 12, ref: `${SCOPE}/attachments/${C}/notes.md` },
+            { id: D, filename: "deleted attachment", kind: "missing", size: 0 },
           ],
         },
       ),
@@ -132,16 +257,42 @@ const cases = [
   [
     "A10 a message that merely mentions the header keeps its text",
     () => {
-      const text = "see [Attached files: project uploads; read with projects_upload_read, find with projects_search] in the docs";
+      const text = "see [Attached files: stored in the docs] in the docs";
       assert.deepEqual(parseAttachments(text), { text, files: [] });
     },
   ],
+  [
+    "N3 images are numbered in attach order only when there are several; other files never take a number",
+    () => {
+      const img = (name) => ({ kind: "image", filename: name }),
+        doc = { kind: "text", filename: "n.md" };
+      const several = [img("a"), doc, img("b"), img("c")];
+      assert.deepEqual([...imageNumbers(several).values()], [1, 2, 3]);
+      assert.equal(imageNumbers(several).has(doc), false);
+      assert.equal(imageNumbers([img("a"), doc]).size, 0);
+    },
+  ],
+  [
+    "N3 a badge names its image and only a several-image message has one",
+    () => {
+      const file = (id, kind) => ({ id, filename: `${kind}.x`, kind, size: 5, ref: `${SCOPE}/attachments/${id}/${kind}.x` });
+      const html = sentFilesHtml([file(A, "image"), file(B, "image"), file(C, "text")]);
+      assert.deepEqual(
+        [...html.matchAll(/aria-label="(Image \d)"/g)].map((m) => m[1]),
+        ["Image 1", "Image 2"],
+      );
+      assert.doesNotMatch(sentFilesHtml([file(A, "image"), file(C, "text")]), /num-badge/);
+      assert.match(html, /data-artifact="[^"]+\/attachments\//);
+      assert.doesNotMatch(html, /data-upload/);
+    },
+  ],
+  ...hostCases,
   ["empty transfer", () => assert.deepEqual(paths({}), { source: PathSource.None, paths: [] })],
 ];
 let failed = 0;
 for (const [name, run] of cases) {
   try {
-    run();
+    await run();
     console.log(`ok   ${name}`);
   } catch (error) {
     failed++;

@@ -1,12 +1,13 @@
-// Files on an owner message. The composer keeps a tray of uploads per draft (chat); a sent message names its uploads in a text block the host adds
-// (`attachmentMessage` in src/uploads.ts), which the transcript turns back into thumbnails and chips. Files are only ever read by the upload itself.
+// Files on an owner message. The composer keeps a tray of attachments per draft (chat); each is stored in the chat's artifacts folder, and a sent
+// message names its files in a text block the host adds (`attachmentMessage` in src/chat-attachments.ts), which the transcript turns back into
+// thumbnails and chips. Files are only ever read by the upload itself.
 import { esc, size } from "./format.js";
 
 export const MAX_FILES = 10;
 export const MAX_BYTES = 20 * 1024 * 1024;
 const SUPPORTED = "text, code, Markdown, PDF, PNG, JPEG, WebP";
 const SUPPORT_NOTE = `Supported: ${SUPPORTED}, up to 20 MiB each.`;
-const ATTACHMENT_HEADER = "[Attached files: project uploads; read with projects_upload_read, find with projects_search]";
+const ATTACHMENT_HEADER = "[Attached files: ";
 
 const KIND_LABEL = { text: "Text", pdf: "PDF", image: "Image", missing: "Deleted", file: "File" };
 const ICONS = {
@@ -39,27 +40,39 @@ function refusalFromHost(file, error) {
 }
 const guessKind = (file) => (IMAGE_TYPES.test(file.type) ? "image" : file.type === "application/pdf" ? "pdf" : "text");
 
-const SENT_LINE = /^- (.+) · (text|pdf|image) · (\d+) bytes · upload ([0-9a-f-]{36})(?: · image attached \(reduced copy\))?$/;
-const DELETED_LINE = /^- deleted upload ([0-9a-f-]{36})$/;
-/** An owner message's text without the attachment block the host appended, and the files that block names. */
+const SENT_LINE =
+  /^- (?:Image (\d+) · )?(text|pdf|image) · (\d+) bytes(?: · reduced copy attached)? · artifact:([0-9a-f-]{36}\/attachments\/([0-9a-f-]{36})\/(.+))$/;
+const DELETED_LINE = /^- deleted attachment ([0-9a-f-]{36})$/;
+/** An owner message's text without the attachment block the host appended, and the files that block names (`ref` is the artifact key `<chat>/attachments/<id>/<name>`). */
 export function parseAttachments(text) {
-  const at = text.lastIndexOf(`\n\n${ATTACHMENT_HEADER}\n`);
-  if (at < 0) return { text, files: [] };
+  const at = text.lastIndexOf(`\n\n${ATTACHMENT_HEADER}`),
+    end = at < 0 ? -1 : text.indexOf("]\n", at);
+  if (end < 0) return { text, files: [] };
   const files = [];
-  for (const line of text.slice(at + ATTACHMENT_HEADER.length + 3).split("\n")) {
+  for (const line of text.slice(end + 2).split("\n")) {
     const sent = SENT_LINE.exec(line),
       deleted = DELETED_LINE.exec(line);
-    if (sent) files.push({ id: sent[4], filename: sent[1], kind: sent[2], size: Number(sent[3]) });
-    else if (deleted) files.push({ id: deleted[1], filename: "deleted upload", kind: "missing", size: 0 });
+    if (sent) files.push({ id: sent[5], filename: sent[6], kind: sent[2], size: Number(sent[3]), ref: sent[4] });
+    else if (deleted) files.push({ id: deleted[1], filename: "deleted attachment", kind: "missing", size: 0 });
     else return { text, files: [] };
   }
   return { text: text.slice(0, at), files };
 }
 
-/** Thumbnails of image uploads and chips for the other files of a sent (or pending) message. `media.js` fills the slots and opens the chips. */
+/** The badge that ties a picture to "Image N" in the owner's words; only when a message has several images. */
+const badge = (number) =>
+  number ? `<span class="num-badge" role="img" aria-label="Image ${number}" title="Image ${number}">${number}</span>` : "";
+/** The number of each image among the images of a list, or none while there is only one. */
+export function imageNumbers(files) {
+  const images = files.filter((file) => file.kind === "image");
+  return new Map(images.length > 1 ? images.map((file, index) => [file, index + 1]) : []);
+}
+
+/** Thumbnails of image attachments and chips for the other files of a sent (or pending) message. `media.js` fills the slots and opens the chips. */
 export function sentFilesHtml(files) {
   if (!files?.length) return "";
-  const thumbs = files.filter((file) => file.kind === "image"),
+  const numbers = imageNumbers(files),
+    thumbs = files.filter((file) => file.kind === "image"),
     chips = files.filter((file) => file.kind !== "image");
   const meta = (file) => [KIND_LABEL[file.kind] ?? "File", file.size ? size(file.size) : ""].filter(Boolean).join(" · ");
   return `<div class="sent-files">${
@@ -67,7 +80,7 @@ export function sentFilesHtml(files) {
       ? `<div class="media-row">${thumbs
           .map(
             (file) =>
-              `<span class="media upload-thumb" data-media data-upload-id="${esc(file.id)}" data-label="${esc(file.filename)}" data-state="idle"><span class="media-note">${svg("image")} ${esc(file.filename)}</span></span>`,
+              `<span class="thumb-num">${badge(numbers.get(file))}<span class="media upload-thumb" data-media data-artifact="${esc(file.ref)}" data-label="${esc(numbers.has(file) ? `Image ${numbers.get(file)}: ${file.filename}` : file.filename)}" data-state="idle"><span class="media-note">${svg("image")} ${esc(file.filename)}</span></span></span>`,
           )
           .join("")}</div>`
       : ""
@@ -76,8 +89,8 @@ export function sentFilesHtml(files) {
       ? `<div class="file-row">${chips
           .map((file) =>
             file.kind === "missing"
-              ? `<span class="file-chip missing" title="This upload was deleted">${svg("file")}<span class="attach-text"><span class="attach-name">Deleted upload</span></span></span>`
-              : `<button type="button" class="file-chip" data-upload-open="${esc(file.id)}" data-filename="${esc(file.filename)}" title="Download ${esc(file.filename)}">${svg(file.kind)}<span class="attach-text"><span class="attach-name">${esc(file.filename)}</span><span class="attach-meta">${esc(meta(file))}</span></span></button>`,
+              ? `<span class="file-chip missing" title="This attachment was deleted">${svg("file")}<span class="attach-text"><span class="attach-name">Deleted attachment</span></span></span>`
+              : `<button type="button" class="file-chip" data-artifact-open="${esc(file.ref)}" title="Download ${esc(file.filename)}">${svg(file.kind)}<span class="attach-text"><span class="attach-name">${esc(file.filename)}</span><span class="attach-meta">${esc(meta(file))}</span></span></button>`,
           )
           .join("")}</div>`
       : ""
@@ -105,6 +118,7 @@ export function mountAttachments({ client, form, scope, changed }) {
   const attached = (key) => items(key).filter((item) => item.state !== "error");
 
   function chipHtml(item) {
+    const number = numbers().get(item);
     const visual = item.preview
       ? `<img class="attach-thumb" src="${esc(item.preview)}" alt="">`
       : `<span class="attach-glyph">${svg(item.kind)}</span>`;
@@ -113,7 +127,7 @@ export function mountAttachments({ client, form, scope, changed }) {
         ? `<span class="attach-status">${item.progress == null ? "Uploading…" : `${Math.round(item.progress * 100)}%`}</span>`
         : "";
     const meta = `${KIND_LABEL[item.kind] ?? "File"} · ${size(item.size)}`;
-    return `<span class="attach-visual">${visual}</span><span class="attach-text"><span class="attach-name" title="${esc(item.name)}">${esc(item.name)}</span><span class="attach-meta">${esc(meta)}</span>${status}</span><button type="button" class="attach-remove" aria-label="Remove ${esc(item.name)}" title="Remove">${'<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m2 2 8 8M10 2l-8 8"/></svg>'}</button>${
+    return `${badge(number)}<span class="attach-visual">${visual}</span><span class="attach-text"><span class="attach-name" title="${esc(item.name)}">${esc(item.name)}</span><span class="attach-meta">${esc(meta)}</span>${status}</span><button type="button" class="attach-remove" aria-label="Remove ${esc(item.name)}" title="Remove">${'<svg viewBox="0 0 12 12" width="10" height="10" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><path d="m2 2 8 8M10 2l-8 8"/></svg>'}</button>${
       item.state === "uploading"
         ? `<span class="attach-bar" role="progressbar" aria-label="Uploading ${esc(item.name)}" ${item.progress == null ? "" : `aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(item.progress * 100)}"`}><i></i></span>`
         : ""
@@ -130,6 +144,8 @@ export function mountAttachments({ client, form, scope, changed }) {
     }
     bar.firstElementChild.style.width = item.progress == null ? "" : `${Math.round(item.progress * 100)}%`;
   }
+  /** The images of the draft shown, numbered in attach order once there are several. */
+  const numbers = () => imageNumbers(attached(shown));
   function render() {
     const list = items(shown);
     for (const [id, node] of nodes)
@@ -139,7 +155,7 @@ export function mountAttachments({ client, form, scope, changed }) {
       }
     for (const item of list) {
       let node = nodes.get(item.uid);
-      const signature = `${item.state}|${item.error ?? ""}|${item.preview ?? ""}`;
+      const signature = `${item.state}|${item.error ?? ""}|${item.preview ?? ""}|${numbers().get(item) ?? ""}`;
       if (!node) {
         node = document.createElement("li");
         node.className = "attach-chip";
@@ -173,9 +189,10 @@ export function mountAttachments({ client, form, scope, changed }) {
     Object.assign(item, patch);
     touch(key);
   }
-  async function start(key, project, item, file) {
+  async function start(key, project, chat, item, file) {
     try {
       const record = await client.upload(project, file, {
+        chat,
         signal: item.abort.signal,
         onProgress: (progress) => {
           if (!items(key).includes(item) || item.state !== "uploading") return;
@@ -200,7 +217,7 @@ export function mountAttachments({ client, form, scope, changed }) {
   }
   /** Starts the uploads of `files` into the draft shown now; a file the host would refuse anyway is refused here, without its bytes leaving the page. */
   function add(files) {
-    const { key, project } = scope();
+    const { key, project, chat } = scope();
     if (!project || !key) return;
     const list = trays.get(key) ?? [];
     trays.set(key, list);
@@ -216,9 +233,11 @@ export function mountAttachments({ client, form, scope, changed }) {
         error: refusal,
         preview: !refusal && IMAGE_TYPES.test(file.type) ? URL.createObjectURL(file) : null,
         abort: new AbortController(),
+        project,
+        chat,
       };
       list.push(item);
-      if (!refusal) void start(key, project, item, file);
+      if (!refusal) void start(key, project, chat, item, file);
     }
     touch(key);
     const last = tray.lastElementChild;
@@ -235,8 +254,12 @@ export function mountAttachments({ client, form, scope, changed }) {
       list = items(key),
       index = list.findIndex((item) => String(item.uid) === id);
     if (index < 0) return;
-    const hadFocus = tray.contains(document.activeElement);
-    drop(key, list[index]);
+    const hadFocus = tray.contains(document.activeElement),
+      removed = list[index];
+    drop(key, removed);
+    // The file was never sent, so it leaves the chat's artifacts too; the host keeps one a sent message already names.
+    if (removed.record)
+      client.call("attachment-delete", { id: removed.project, chatId: removed.chat, attachmentId: removed.record.id }).catch(() => {});
     render();
     // Keyboard focus stays in the tray: the next chip's remove button, else the previous one, else the paperclip.
     if (hadFocus) (tray.querySelectorAll(".attach-remove")[Math.min(index, list.length - 1)] ?? button).focus();
@@ -293,14 +316,15 @@ export function mountAttachments({ client, form, scope, changed }) {
             filename: item.record.filename,
             kind: item.record.kind,
             size: item.record.size,
+            ref: item.record.ref.replace(/^artifact:/, ""),
           }));
       for (const item of [...items(key)]) drop(key, item);
       trays.delete(key);
       render();
       return files;
     },
-    /** A refused message's files come back to the draft they left. */
-    restore(key, files) {
+    /** A refused message's files come back to the draft they left, in the chat they were attached in. */
+    restore(key, files, { project, chat }) {
       const list = trays.get(key) ?? [];
       trays.set(key, list);
       for (const file of files)
@@ -315,6 +339,8 @@ export function mountAttachments({ client, form, scope, changed }) {
             progress: 1,
             preview: null,
             abort: new AbortController(),
+            project,
+            chat,
           });
       touch(key);
     },

@@ -32,7 +32,11 @@ export function mountChat(client, media, slash, memory) {
     LEGACY_HANDLES = "pi-pending-sends";
   const savedHandles = new Map(); // attempt id → the stored text of its handle
   const validFile = (file) =>
-    typeof file?.id === "string" && typeof file.filename === "string" && typeof file.kind === "string" && Number.isFinite(file.size);
+    typeof file?.id === "string" &&
+    typeof file.filename === "string" &&
+    typeof file.kind === "string" &&
+    typeof file.ref === "string" &&
+    Number.isFinite(file.size);
   function loadHandles() {
     const found = [];
     // The first version kept one list under one key; its handles move to their own keys before the list goes.
@@ -430,7 +434,7 @@ export function mountChat(client, media, slash, memory) {
         attach.holds(key, [])
       ) {
         input.value = original;
-        if (send.files) attach.restore(key, send.files);
+        if (send.files) attach.restore(key, send.files, { project: send.projectId, chat: send.chatId });
         grow();
       }
       renderFeed();
@@ -444,7 +448,7 @@ export function mountChat(client, media, slash, memory) {
     "This browser cannot keep a recovery copy of the message, so it was not sent again. The first attempt may have reached the host.";
   const DELIVERY = { sending: "Sending…", sent: "Sent", failed: "Not sent", unconfirmed: "Delivery not confirmed" };
   /** The files of a send: those it was made with, else its bare upload ids (a Retry of a failed turn knows no names). */
-  const sendFiles = (send) => send.files ?? send.attachments?.map((id) => ({ id, filename: "Attachment", kind: "file", size: 0 }));
+  const sendFiles = (send) => send.files ?? send.attachments?.map((id) => ({ id, filename: "Attachment", kind: "missing", size: 0 }));
   function pendingHtml(send) {
     const back = inComposer(send);
     send.shownInComposer = back;
@@ -964,7 +968,7 @@ export function mountChat(client, media, slash, memory) {
   const attach = mountAttachments({
     client,
     form,
-    scope: () => ({ key: composerKey ?? currentKey(), project: state.projectId }),
+    scope: () => ({ key: composerKey ?? currentKey(), project: state.projectId, chat: state.chatId ?? "main" }),
     changed: () => refreshRetry(),
   });
   const chatView = document.querySelector("#chat-view"),
@@ -1091,7 +1095,7 @@ export function mountChat(client, media, slash, memory) {
     if (!rememberSend(send)) {
       // Nothing is sent without a handle that survives a reload: the text stays where the owner typed it.
       if (!input.value && (composerKey ?? currentKey()) === draftKey) input.value = raw;
-      attach.restore(draftKey, files);
+      attach.restore(draftKey, files, { project: projectId, chat: chatId });
       grow();
       toast(NO_HANDLE, { error: true, ms: 8000 });
       return;

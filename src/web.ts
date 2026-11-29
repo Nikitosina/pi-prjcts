@@ -80,7 +80,7 @@ async function serveLive(
 export async function startWeb(
   dispatch: (input: RequestData) => Promise<unknown>,
   watchLive: LiveWatch,
-  upload: (projectId: string, filename: string, bytes: Buffer) => Promise<unknown>,
+  upload: (projectId: string, filename: string, bytes: Buffer, chatId?: string) => Promise<unknown>,
   noticeSeq: () => number = () => 0,
   remoteAccess: () => RemoteAccess | null = () => null,
   openProject: (projectId: string) => Promise<unknown> = async () => {},
@@ -275,10 +275,12 @@ export async function startWeb(
         );
         return;
       }
-      // Raw file body (≤ 20 MiB); the display name travels URI-encoded in x-filename.
+      // Raw file body (≤ 20 MiB); the display name travels URI-encoded in x-filename. With `chat` the file is a composer attachment kept in that chat's artifacts; without it, a project upload.
       if (request.method === "POST" && url.pathname === "/upload") {
         const id = url.searchParams.get("project") ?? "";
         if (!/^[a-f0-9-]{36}$/.test(id)) throw new Error("Invalid project ID");
+        const chat = url.searchParams.get("chat") ?? undefined;
+        if (chat !== undefined && !/^(main|[a-f0-9-]{36})$/.test(chat)) throw new Error("Invalid chat ID");
         let filename: string;
         try {
           filename = decodeURIComponent(String(request.headers["x-filename"] ?? ""));
@@ -294,7 +296,7 @@ export async function startWeb(
           status = 413;
           throw error;
         }
-        const stored = await upload(id, filename, data);
+        const stored = await upload(id, filename, data, chat);
         response.writeHead(200, { ...headers, "content-type": "application/json" }).end(JSON.stringify({ ok: true, data: stored }));
         return;
       }

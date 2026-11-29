@@ -58,20 +58,7 @@ export function mountMedia(client) {
       throw error;
     }
   }
-  async function uploadBlob(project, id, { image }) {
-    try {
-      return await client.url(`/uploads/${encodeURIComponent(project)}/${encodeURIComponent(id)}`, {
-        image,
-        maxBytes: MAX_BYTES,
-        signal: AbortSignal.timeout(120000),
-      });
-    } catch (error) {
-      if (error.status === 404 || error.status === 400) throw new MediaError("missing");
-      throw error;
-    }
-  }
   function keyOf(slot, source) {
-    if (slot.dataset.uploadId) return `up:${source.project}:${slot.dataset.uploadId}`;
     return slot.dataset.imageRef
       ? `img:${source.project}:${source.threadId ? `t:${source.threadId}` : `c:${source.chatId ?? "main"}`}:${slot.dataset.imageRef}`
       : `art:${source.project}:${slot.dataset.artifact}`;
@@ -79,11 +66,9 @@ export function mountMedia(client) {
   function loadSlot(slot, source) {
     const key = keyOf(slot, source);
     return remember(key, () =>
-      slot.dataset.uploadId
-        ? uploadBlob(source.project, slot.dataset.uploadId, { image: true })
-        : slot.dataset.imageRef
-          ? transcriptImage(source, slot.dataset.imageRef)
-          : artifactBlob(source.project, slot.dataset.artifact, { image: true }),
+      slot.dataset.imageRef
+        ? transcriptImage(source, slot.dataset.imageRef)
+        : artifactBlob(source.project, slot.dataset.artifact, { image: true }),
     );
   }
   function show(slot, url) {
@@ -105,14 +90,14 @@ export function mountMedia(client) {
     if (!root) return;
     if (!source?.project) {
       for (const slot of root.querySelectorAll('[data-media][data-state="idle"]')) failed(slot, new MediaError("not viewable here"));
-      for (const button of root.querySelectorAll("[data-artifact-open]:not([disabled]), [data-upload-open]:not([disabled])")) {
+      for (const button of root.querySelectorAll("[data-artifact-open]:not([disabled])")) {
         button.disabled = true;
         button.title = "Not viewable here";
       }
       return;
     }
     sources.set(root, source);
-    for (const button of root.querySelectorAll("[data-artifact-open], [data-upload-open]")) button.dataset.project = source.project;
+    for (const button of root.querySelectorAll("[data-artifact-open]")) button.dataset.project = source.project;
     let observer = observers.get(root);
     if (!observer) {
       observer = new IntersectionObserver(
@@ -230,26 +215,6 @@ export function mountMedia(client) {
   document.addEventListener("click", (event) => {
     const button = event.target.closest?.(".media-open");
     if (button) openLightbox(button);
-  });
-
-  // A file attached to a message is fetched when the owner clicks its chip, then saved under its own name.
-  document.addEventListener("click", async (event) => {
-    const chip = event.target.closest?.("[data-upload-open]");
-    const project = chip?.dataset.project;
-    if (!project || chip.disabled) return;
-    event.preventDefault();
-    chip.disabled = true;
-    try {
-      const url = await uploadBlob(project, chip.dataset.uploadOpen, { image: false });
-      const link = Object.assign(document.createElement("a"), { href: url, download: chip.dataset.filename || "attachment" });
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-    } catch (error) {
-      chip.title = error instanceof MediaError ? "This upload is no longer on the host" : "Could not download the file";
-      chip.classList.add("failed");
-    } finally {
-      chip.disabled = false;
-    }
   });
 
   // A non-image artifact (log, archive, video) is fetched only when the owner clicks it, then saved under its own name.

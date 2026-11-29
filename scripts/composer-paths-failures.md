@@ -47,3 +47,24 @@ Draft rule (settled): the files of an unsent composer belong to the chat's draft
 - A18 A clipboard with a File and its path or file URL as text attaches the File and types no path.
 - A19 An image sent as an attachment shows once: the reduced copy the host sends to the model is not drawn next to its thumbnail.
 - A20 Sending different text or files than a refused message's never retires that message's bubble or recovery handle; Dismiss and restore act only when the tray holds exactly the message's files (nothing uploading, failed or extra).
+
+## Round 2: attachments live in the chat's artifacts, images are numbered (recorded before the change)
+
+A composer attachment is `POST /upload?project=&chat=` and lands in `<project home>/artifacts/<chat scope>/attachments/<id>/<file name>` (`chatArtifactScope`), not among the project's uploads. A project upload (no `chat`) is unchanged.
+
+- S1 An attachment shows up in `upload-list`, the Knowledge tab or `projects_search`.
+- S2 The block the coordinator receives names no `artifact:` ref (or one in another chat's folder), so `projects_artifact_read` refuses it as an unknown thread, or the model cannot tell where the file is.
+- S3 A file is stored under the wrong scope (another chat, another project), or `main` and a chat share a folder; a path with `..` or a name with a separator escapes the folder.
+- S4 The 20 MiB limit, the empty-file refusal or the type check no longer applies; a binary file is stored before being refused.
+- S5 A reduced image copy no longer reaches an image-capable model, or reaches one that does not accept images; the full image goes in.
+- S6 A PDF is accepted but nothing tells the coordinator its text is not extracted.
+- S7 Removing a chip leaves its file in artifacts; removing a chip deletes a file a sent message names (the same bytes attached again after a send); the delete reaches another host.
+- S8 Pending send, Retry or a reload resends different files, or the host refuses the repeated request id; a Retry rebuilds the images without their labels.
+- S9 A remote project's upload lands on the local host, or `chat` is dropped on the way through the tunnel.
+- S10 The same file picked twice is two attachments.
+- S11 A sent message's thumbnail or file chip reads from `/uploads/`, or a file name with markup or `·` breaks the block parse.
+- N1 Several images are not labelled "Image 1", "Image 2", … in attach order in the block; one image is labelled anyway; a PDF or text file takes a number.
+- N2 The model gets its images with no text part "Image N" before each of them; a single image gets a label.
+- N3 Chips and sent thumbnails show no badge with several images, show one with a single image, or number a non-image.
+- N4 Removing a chip leaves a gap or a stale number on the others; the badge has no accessible name or is cut off at 390 px or in the dark theme.
+- N5 A coordinator chat's artifacts folder is not a known thread of `projects_artifact_read` and `projects_artifacts_list`.

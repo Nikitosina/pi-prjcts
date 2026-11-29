@@ -1268,6 +1268,7 @@ export const Request = Type.Union([
     { additionalProperties: false },
   ),
   Type.Object({ action: Type.Literal("upload-delete"), id: Id, uploadId: Id }, { additionalProperties: false }),
+  Type.Object({ action: Type.Literal("attachment-delete"), id: Id, chatId: ChatId, attachmentId: Id }, { additionalProperties: false }),
   Type.Object(
     {
       action: Type.Literal("schedule-create"),
