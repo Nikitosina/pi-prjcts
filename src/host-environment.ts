@@ -111,6 +111,15 @@ export async function importHostShellEnvironment(): Promise<{ exportedCount: num
   };
 }
 
+/** Names a project may not set for agent commands: the host's own, and those that change how every command runs. */
+export function reservedAgentVariable(name: string): boolean {
+  return (
+    hostOwned(name) ||
+    /^(PI_|NODE_|DYLD_|LD_)/.test(name) ||
+    ["PATH", "SHELL", "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "GIT_DIR", "GIT_WORK_TREE"].includes(name)
+  );
+}
+
 function hostOwned(name: string): boolean {
   return (
     name.startsWith("PI_PROJECTS_") ||

@@ -3,6 +3,7 @@ import { DEFAULT_REVIEW_RECHECKS, DEFAULT_STALL_MINUTES, type Project, type Requ
 import { plugins } from "./plugins.ts";
 import { PROFILE_IDS } from "./profiles.ts";
 import { normalizePromptBlocks, PROJECT_PROMPT_TARGETS, type ProjectPromptBlocks } from "./prompt-blocks.ts";
+import { cacheEnvError } from "./workspace-cache.ts";
 
 type Update = Extract<Request, { action: "settings-update" }>;
 export function projectSettings(project: Project) {
@@ -23,6 +24,7 @@ export function projectSettings(project: Project) {
     prompts: project.prompts ?? null,
     promptBlocks: project.promptBlocks ?? null,
     worktreeSetup: project.worktreeSetup ?? "",
+    workspaceCacheEnv: project.workspaceCacheEnv ?? [],
     context: project.contextSettings ?? null,
     verification: project.verification ?? null,
     review: { rechecks: project.review?.rechecks ?? DEFAULT_REVIEW_RECHECKS },
@@ -50,6 +52,7 @@ export function updateProjectSettings(project: Project, input: Update): Project 
     skillProfiles,
     mcp,
     worktreeSetup,
+    workspaceCacheEnv,
     contextSettings,
     scopedModels,
     prompts,
@@ -99,6 +102,9 @@ export function updateProjectSettings(project: Project, input: Update): Project 
   if (unsupported) throw new Error(`Verification cannot be turned on: ${unsupported}`);
   const reviewBudget = patch.review === undefined ? review : (patch.review ?? undefined);
   const setup = (patch.worktreeSetup ?? worktreeSetup ?? "").trim();
+  const cacheNames = patch.workspaceCacheEnv === undefined ? (workspaceCacheEnv ?? []) : (patch.workspaceCacheEnv ?? []);
+  const cacheNamesError = patch.workspaceCacheEnv ? cacheEnvError(patch.workspaceCacheEnv) : null;
+  if (cacheNamesError) throw new Error(cacheNamesError);
   const nextProfiles: NonNullable<Project["profiles"]> = { ...profiles };
   for (const id of PROFILE_IDS) {
     const choice = patch.profiles?.[id];
@@ -112,6 +118,7 @@ export function updateProjectSettings(project: Project, input: Update): Project 
     ...(Object.keys(promptValues).length ? { prompts: promptValues } : {}),
     ...(Object.keys(blocks).length ? { promptBlocks: blocks } : {}),
     ...(setup ? { worktreeSetup: setup } : {}),
+    ...(cacheNames.length ? { workspaceCacheEnv: [...cacheNames] } : {}),
     ...(context ? { contextSettings: structuredClone(context) } : {}),
     ...(checks ? { verification: { ...checks } } : {}),
     ...(reviewBudget ? { review: { ...reviewBudget } } : {}),

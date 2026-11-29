@@ -60,6 +60,8 @@ export const DEFAULT_REVIEW_RECHECKS = 2;
 /** Review budget: one full review, then at most `rechecks` re-checks of the fix diff and the open findings (enforced at the worker's subagent tool). */
 export const ReviewSettings = Type.Object({ rechecks: Type.Integer({ minimum: 0, maximum: 5 }) }, { additionalProperties: false });
 export type ReviewSettings = Static<typeof ReviewSettings>;
+/** Names are checked by cacheEnvError (src/workspace-cache.ts) when saved. */
+const WorkspaceCacheEnv = Type.Array(Type.String({ maxLength: 64 }), { maxItems: 64 });
 /** Per-project context/compaction settings; absent fields use the model catalog window and pi-durable's default policy. */
 export const ContextSettings = Type.Object(
   {
@@ -219,6 +221,8 @@ export const Project = Type.Object(
     promptBlocks: Type.Optional(ProjectPromptBlocks),
     /** Shell command run once in each fresh whole-repository worktree (e.g. `bun run worktree:setup`). */
     worktreeSetup: Type.Optional(Type.String({ maxLength: 4000 })),
+    /** Extra variables set to the same path as $PI_WORKSPACE_CACHE in agent commands (src/workspace-cache.ts); absent = none. */
+    workspaceCacheEnv: Type.Optional(WorkspaceCacheEnv),
     contextSettings: Type.Optional(ContextSettings),
     createdAt: text,
     model: text,
@@ -891,6 +895,8 @@ export const Request = Type.Union([
           ),
           /** "" removes the worktree setup command. */
           worktreeSetup: Type.Optional(Type.String({ maxLength: 4000 })),
+          /** null removes every extra workspace cache variable. */
+          workspaceCacheEnv: Type.Optional(Type.Union([WorkspaceCacheEnv, Type.Null()])),
           /** null restores the defaults (catalog window, pi-durable compaction policy). */
           context: Type.Optional(Type.Union([ContextSettings, Type.Null()])),
         },
