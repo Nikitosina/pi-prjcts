@@ -545,8 +545,10 @@ await kit.run(async () => {
     };
     const send = XMLHttpRequest.prototype.send;
     XMLHttpRequest.prototype.send = function (body) {
-      const onload = this.onload;
-      this.onload = (event) => (window.__holdReplies ? window.__heldReplies.push(() => onload.call(this, event)) : onload.call(this, event));
+      const onload = this.onload,
+        n = (window.__sendN = (window.__sendN ?? 0) + 1);
+      this.onload = (event) =>
+        window.__holdReplies ? window.__heldReplies.push({ n, run: () => onload.call(this, event) }) : onload.call(this, event);
       return send.call(this, body);
     };
   })()`);
@@ -556,6 +558,7 @@ await kit.run(async () => {
     () => kit.attachmentFiles(id).some((f) => f.name === "late.txt"),
     "R3 the host stored the file while its reply is held",
   );
+  await page.waitFor(`window.__heldReplies.length === 1`, "R3 the reply is held");
   const stored = kit.attachmentFiles(id).find((f) => f.name === "late.txt");
   check(
     "R3 the file exists and the chip is still uploading",
@@ -563,7 +566,7 @@ await kit.run(async () => {
     await ev(`__chips()`),
   );
   await ev(`__remove(0)`);
-  await ev(`window.__holdReplies = false; window.__heldReplies.splice(0).forEach((run) => run())`);
+  await ev(`window.__holdReplies = false; window.__heldReplies.splice(0).forEach(({ run }) => run())`);
   await kit.eventually(
     () => !kit.attachmentFiles(id).some((f) => f.name === "late.txt"),
     "R3 the removed, uploading chip's file is deleted",
@@ -580,7 +583,18 @@ await kit.run(async () => {
   await ev(`__dropFiles([["twin.txt", "text/plain", "twin bytes"]])`);
   await page.waitFor(`__chips().length === 2 && window.__heldReplies.length === 2`, "T2 two uploads held");
   await ev(`__remove(0)`);
-  await ev(`window.__holdReplies = false; window.__heldReplies.splice(0).forEach((run) => run())`);
+  await ev(`window.__heldReplies.sort((a, b) => a.n - b.n); window.__heldReplies.shift().run()`);
+  await kit.delay(600);
+  check(
+    "T2 the removed chip's cleanup waits while the survivor still uploads",
+    (await ev(`window.__deletes.length`)) === 0 && kit.attachmentFiles(id).some((f) => f.name === "twin.txt"),
+    await ev(`window.__deletes`),
+  );
+  await ev(`__dropFiles([["twin.txt", "text/plain", "twin bytes"]])`);
+  await page.waitFor(`window.__heldReplies.length === 2`, "T2 a third twin is stored and held while the cleanup waits");
+  await ev(`window.__heldReplies.sort((a, b) => a.n - b.n); window.__heldReplies.shift().run()`);
+  await kit.delay(600);
+  await ev(`window.__holdReplies = false; window.__heldReplies.splice(0).forEach(({ run }) => run())`);
   await page.waitFor(`__chips().length === 1 && __chips()[0].state === "ready"`, "T2 the survivor is ready");
   await kit.delay(500);
   check(

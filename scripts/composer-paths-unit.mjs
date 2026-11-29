@@ -182,6 +182,7 @@ const hostCases = [
           { filename: "photo", kind: "text", mime: "image/png" },
           { filename: "other", kind: "image", mime: "image/png" },
           { filename: "photo", kind: "image", mime: "image/png", extra: "x".repeat(4000) },
+          { filename: "photo", kind: ["image"], mime: "image/png" },
         ]) {
           writeFileSync(meta, JSON.stringify(forged));
           const opened = served();
@@ -198,11 +199,23 @@ const hostCases = [
   [
     "T3 only an attachment block at the end of an owner message is stripped from search text",
     async () => {
+      const real = await withHome(async (root, scope) => {
+        const one = saveAttachment(root, scope, { filename: "n.txt", bytes: Buffer.from("note") }),
+          two = saveAttachment(root, scope, { filename: "a.png", bytes: png(40, 30) }),
+          three = saveAttachment(root, scope, { filename: "b.png", bytes: png(41, 30) });
+        return (await attachmentMessage(root, scope, "hello", [one.id, two.id, three.id, A], true)).content;
+      });
+      assert.equal(ownerText(real), "hello", "the exact block the host builds is stripped");
       const block = `\n\n${HEADER}\n- text · 4 bytes · artifact:x/attachments/y/z.txt`;
-      assert.equal(ownerText(`hello${block}`), "hello");
+      assert.equal(ownerText(`hello${block}`), `hello${block}`, "a look-alike block is the owner's text");
+      assert.equal(
+        ownerText(real.replace("\n- ", "\n- extra line\n- ")),
+        real.replace("\n- ", "\n- extra line\n- "),
+        "a block with a foreign line stays",
+      );
       const quoted = `what does "${HEADER}" mean?\n\nzebrafinch after the quote`;
       assert.equal(ownerText(quoted), quoted, "a quoted header with text after it stays");
-      assert.equal(ownerText(`${quoted}${block}`), quoted, "only the real block goes");
+      assert.equal(ownerText(`${quoted}\n\n${real.split("\n\n").slice(1).join("\n\n")}`), quoted, "only the real block goes");
       const search = async (role, text) =>
         withHome(
           async (root) =>

@@ -156,11 +156,28 @@ async function copyOf(controlRoot: string, scope: string, item: Described): Prom
 }
 const label = (item: Described) => (item.number ? `Image ${item.number}` : undefined);
 
-const BLOCK_TAIL = new RegExp(`^${ATTACHMENT_HEADER.replace("[", "\\[")}[^\\n]*\\]\\n- [^\\n]*(\\n- [^\\n]*)*$`);
+const HEADER_HEAD = `${ATTACHMENT_HEADER}stored in this chat's artifacts folder `;
+const HEADER_TAIL = `. Read one with projects_artifact_read (threadId is the id right after "artifact:", path is the rest) or the read tool at `;
+const HEADER_END = `/<path>; show an image with ![caption](ref); pass the ref or the absolute path to a worker. A PDF has no extracted text: read it with a shell tool such as pdftotext.]`;
+const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
+const BLOCK_LINE = new RegExp(
+  `^- (deleted attachment ${UUID}|(Image \\d+ · )?(image|text|pdf) · \\d+ bytes( · reduced copy attached)? · artifact:${UUID}/attachments/${UUID}/[^\\n]+|[^\\n]+ · (image|text|pdf) · \\d+ bytes · upload ${UUID}( · image attached \\(reduced copy\\))?)$`,
+);
+/** Whether `block` is exactly what `attachmentMessage` appends: its header, then one line per file. */
+function isHostBlock(block: string): boolean {
+  const [header, ...lines] = block.split("\n"),
+    folder = header.startsWith(HEADER_HEAD) ? header.slice(HEADER_HEAD.length, header.indexOf(HEADER_TAIL)) : "";
+  return (
+    header === `${HEADER_HEAD}${folder}${HEADER_TAIL}${folder}${HEADER_END}` &&
+    folder !== "" &&
+    lines.length > 0 &&
+    lines.every((line) => BLOCK_LINE.test(line))
+  );
+}
 /** An owner message's own text: only a block the host appended at its very end is cut; anything else, a quoted header included, stays. */
 export function ownerText(text: string): string {
   const at = text.lastIndexOf(`\n\n${ATTACHMENT_HEADER}`);
-  return at >= 0 && BLOCK_TAIL.test(text.slice(at + 2)) ? text.slice(0, at) : text;
+  return at >= 0 && isHostBlock(text.slice(at + 2)) ? text.slice(0, at) : text;
 }
 
 /** The text parts the model gets: the message, then each reduced image copy, behind its "Image N" label when the message has several images. */
@@ -200,7 +217,7 @@ export async function attachmentMessage(
     );
   }
   const folder = join(controlRoot, "artifacts", scope);
-  const header = `${ATTACHMENT_HEADER}stored in this chat's artifacts folder ${folder}. Read one with projects_artifact_read (threadId is the id right after "artifact:", path is the rest) or the read tool at ${folder}/<path>; show an image with ![caption](ref); pass the ref or the absolute path to a worker. A PDF has no extracted text: read it with a shell tool such as pdftotext.]`;
+  const header = `${HEADER_HEAD}${folder}${HEADER_TAIL}${folder}${HEADER_END}`;
   return { content: `${text}\n\n${header}\n${lines.join("\n")}`, images };
 }
 

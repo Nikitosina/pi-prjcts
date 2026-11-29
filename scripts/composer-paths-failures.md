@@ -87,3 +87,11 @@ A composer attachment is `POST /upload?project=&chat=` and lands in `<project ho
 - T3 `ownerText` cuts at the first header it finds and also runs on assistant messages, so an owner who quotes the header mid-message loses the rest from search. Only a recognized attachment block at the very end of an owner (user) message is stripped; everything else stays verbatim.
 - T4 The mid-upload removal e2e waits for any chip and a fixed delay, so it can pass while the delete is never sent. It holds the upload reply after the host stored the file, asserts the file exists and the chip uploads, removes the chip, releases the reply, and requires exactly one `attachment-delete` for the returned id and the file gone.
 - T5 Every send reads and sorts the project's whole upload list, and one unreadable upload record breaks it; a legacy `.model` copy is read synchronously. Only ids not found in the chat are looked up, by id, and the copy is read asynchronously in the one-at-a-time loop.
+
+## Round 5: re-review of b2e78e3 (recorded before the fixes)
+
+- U1 A twin added while a removed chip's cleanup waits is stored but has no record yet when the wait's single snapshot ends, so the cleanup deletes the shared file. The cleanup waits again until the draft has no upload pending, then deletes only when no remaining chip holds the id.
+- U2 A record whose `kind` is an array such as `["image"]` passes the MIME lookup (the value becomes a property key). `kind` must be one of the three literal strings first.
+- U3 `ownerText` treats any trailing `[Attached files: …]` header with any bullets as the host block. Only the exact header the host emits and the exact line formats count; a look-alike block or a block with a foreign line stays in the search text.
+- U4 The twin test released replies in completion order, so the no-wait code could pass. Replies are released in request order: the removed chip's first, its cleanup must not delete while the survivor still uploads.
+- U5 The mid-upload test asserted the chip state before the reply was held, so it could fail spuriously. It waits for the held reply first.

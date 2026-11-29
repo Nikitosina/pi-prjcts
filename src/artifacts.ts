@@ -94,7 +94,8 @@ export function readAttachmentMeta(dir: string, id: string, filename?: string): 
       !meta ||
       Object.keys(meta).sort().join() !== "filename,kind,mime" ||
       typeof meta.filename !== "string" ||
-      !META_MIMES[meta.kind as AttachmentMeta["kind"]]?.includes(meta.mime) ||
+      !(meta.kind === "image" || meta.kind === "pdf" || meta.kind === "text") ||
+      !META_MIMES[meta.kind as AttachmentMeta["kind"]].includes(meta.mime) ||
       (filename !== undefined && meta.filename !== filename)
     )
       return null;

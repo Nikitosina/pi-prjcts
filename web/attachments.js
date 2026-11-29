@@ -206,7 +206,8 @@ export function mountAttachments({ client, form, scope, changed, notify }) {
       });
       if (item.removed) {
         // Removed while uploading: the reply is the first time the id is known. The same file picked twice shares it, so the draft's other uploads settle first.
-        await Promise.all(items(key).map((other) => other.settled));
+        for (let pending; (pending = items(key).filter((other) => other.state === "uploading")).length;)
+          await Promise.all(pending.map((other) => other.settled));
         if (!items(key).some((other) => other.record?.id === record.id)) discard(item, record.id);
         return;
       }
