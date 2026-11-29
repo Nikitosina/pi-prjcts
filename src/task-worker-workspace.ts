@@ -17,7 +17,7 @@ import { isolationProvider, type WorkspaceIntent } from "./workspace-types.ts";
 import { plugins } from "./plugins.ts";
 import { cli } from "./vcs.ts";
 import { artifactInstructions, ensureArtifactDir } from "./artifacts.ts";
-import { CACHE_VARIABLE, workspaceCacheInstructions, type WorkspaceCaches } from "./workspace-cache.ts";
+import { workspaceCacheInstructions, type WorkspaceCaches } from "./workspace-cache.ts";
 import { workerEnvironmentTools } from "./worker-environment-tools.ts";
 import type { BackgroundCommands } from "./background-commands.ts";
 import type { ResourceLeases } from "./resource-leases.ts";
@@ -358,7 +358,7 @@ export function taskWorkerWorkspaces(input: {
       const resolved = await target(request, binding);
       const execution = coordinatorExecutionTools({
         controlRoot: input.controlRoot,
-        cache: input.caches?.forCwd,
+        cacheEnv: input.caches?.envForCwd,
         name: `projects.task-execution.${request.conversationId}`,
         target: async (api, context) => {
           context.abortSignal?.throwIfAborted();
@@ -379,12 +379,11 @@ export function taskWorkerWorkspaces(input: {
         target: async (api, context) => {
           context.abortSignal?.throwIfAborted();
           if (Number(api.conversationId) !== request.conversationId) throw new Error("Wrong task conversation");
-          const cwd = (await target(request, binding)).cwd,
-            cache = await input.caches?.forCwd(cwd);
+          const cwd = (await target(request, binding)).cwd;
           return {
             threadId: request.threadId,
             cwd,
-            env: { ...process.env, PI_ARTIFACTS_DIR: artifacts, ...(cache ? { [CACHE_VARIABLE]: cache } : {}) },
+            env: { ...process.env, PI_ARTIFACTS_DIR: artifacts, ...(await input.caches?.envForCwd(cwd)) },
             guard: helperGuard(),
           };
         },

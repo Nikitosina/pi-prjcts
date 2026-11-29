@@ -23,7 +23,7 @@ import { loadDurableStanding } from "./durable-standing.ts";
 import { worktreeSetup } from "./worktree-maintenance.ts";
 import { verificationProviderProblem } from "./project-settings.ts";
 import { artifactInstructions, ensureArtifactDir } from "./artifacts.ts";
-import { CACHE_VARIABLE, workspaceCacheInstructions, type WorkspaceCaches } from "./workspace-cache.ts";
+import { workspaceCacheInstructions, type WorkspaceCaches } from "./workspace-cache.ts";
 import { plugins } from "./plugins.ts";
 import { workerEnvironmentTools } from "./worker-environment-tools.ts";
 import type { ResourceLeases } from "./resource-leases.ts";
@@ -371,7 +371,7 @@ export function durableWorkspaceBinding(input: {
       if (plug?.verificationHead && typeof attachment?.guard === "function") verificationGuard = guard;
       const builtins = coordinatorExecutionTools({
         controlRoot: input.controlRoot,
-        cache: input.caches?.forCwd,
+        cacheEnv: input.caches?.envForCwd,
         target: async () => ({
           cwd: workDir,
           scope: request.threadId,
@@ -398,7 +398,7 @@ export function durableWorkspaceBinding(input: {
             target: () => ({
               threadId: request.threadId,
               cwd: workDir,
-              env: { ...process.env, PI_ARTIFACTS_DIR: artifacts!, ...(cache ? { [CACHE_VARIABLE]: cache } : {}) },
+              env: { ...process.env, PI_ARTIFACTS_DIR: artifacts!, ...input.caches?.env(cache) },
               guard,
             }),
           }),

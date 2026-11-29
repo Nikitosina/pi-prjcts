@@ -38,6 +38,7 @@ const EFFECTS: Partial<Record<keyof Changes, Effect>> = {
   stallMinutes: "saved",
   scopedModels: "saved",
   worktreeSetup: "saved",
+  workspaceCacheEnv: "saved",
 };
 const touches = (changes: Changes, effect: Effect) => Object.keys(changes).some((key) => EFFECTS[key as keyof Changes] === effect);
 

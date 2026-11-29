@@ -3,6 +3,8 @@ import { isAbsolute, join, normalize, sep } from "node:path";
 import type { Conversation } from "@earendil-works/pi-durable";
 import { workspaceReceipts } from "./workspace-isolation.ts";
 import { removePaths } from "./workspace-cleanup.ts";
+import { reservedAgentVariable } from "./host-environment.ts";
+import { WORKSPACE_CACHE_ENV_LIMIT, WORKSPACE_CACHE_ENV_NAME } from "./state.ts";
 
 /** Workspace cache folders (scripts/workspace-cache-failures.md): one per workspace, outside its worktree, for build caches, test
  * results, browser profiles and logs. The host names it in `$PI_WORKSPACE_CACHE` and removes it once the workspace is gone. */
@@ -25,6 +27,24 @@ export const workspaceCacheDir = (input: { controlRoot: string; projectId: strin
 /** The workspace a working folder belongs to: an agent may work in a project subfolder of its worktree. */
 export function workspaceIntentFor(workspaces: readonly { intentId: string; workspacePath: string }[], cwd: string): string | undefined {
   return workspaces.find((item) => cwd === item.workspacePath || cwd.startsWith(item.workspacePath + sep))?.intentId;
+}
+
+const CACHE_ENV_NAME = new RegExp(WORKSPACE_CACHE_ENV_NAME);
+/** Why a project's `workspaceCacheEnv` cannot be saved, or null. */
+export function cacheEnvError(names: readonly string[]): string | null {
+  if (names.length > WORKSPACE_CACHE_ENV_LIMIT) return `At most ${WORKSPACE_CACHE_ENV_LIMIT} workspace cache variables`;
+  if (new Set(names).size !== names.length) return "A workspace cache variable is named twice";
+  const malformed = names.find((name) => !CACHE_ENV_NAME.test(name));
+  if (malformed !== undefined) return `Invalid workspace cache variable name: ${JSON.stringify(malformed)}`;
+  const owned = names.find(reservedAgentVariable);
+  return owned ? `${owned} is set by the host and cannot be a workspace cache variable` : null;
+}
+/** The cache variables of one command: $PI_WORKSPACE_CACHE and the project's extra names, all the same path; none without a cache. */
+export function cacheEnv(cache: string | undefined, names: readonly string[]): Record<string, string> {
+  if (cache === undefined) return {};
+  // A hand-edited project file must not override the host's own variables either.
+  const extra = names.filter((name) => CACHE_ENV_NAME.test(name) && !reservedAgentVariable(name));
+  return Object.fromEntries([CACHE_VARIABLE, ...extra].map((name) => [name, cache]));
 }
 
 /** An MCP server's env for one caller: the placeholder becomes its cache; without one, entries that use it are left out. */
@@ -68,6 +88,8 @@ export function workspaceCaches(input: {
   controlRoot: string;
   root: () => Conversation | undefined;
   cacheRoot: () => string | null;
+  /** The project's `workspaceCacheEnv`, read for each command. */
+  extraNames: () => readonly string[];
 }) {
   const real = (path: string) => {
     try {
@@ -109,6 +131,8 @@ export function workspaceCaches(input: {
     const cacheRoot = input.cacheRoot();
     return (await existing()).map((item) => ({ ...item, cache: workspaceCacheDir({ ...input, intentId: item.intentId, cacheRoot }) }));
   }
-  return { forIntent, forCwd, sweep, live, root: () => cacheRoots({ ...input, cacheRoot: input.cacheRoot() }) };
+  const env = (cache: string | undefined) => cacheEnv(cache, input.extraNames());
+  const envForCwd = async (cwd: string) => env(await forCwd(cwd));
+  return { forIntent, forCwd, env, envForCwd, sweep, live, root: () => cacheRoots({ ...input, cacheRoot: input.cacheRoot() }) };
 }
 export type WorkspaceCaches = ReturnType<typeof workspaceCaches>;
