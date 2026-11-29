@@ -396,7 +396,11 @@ setDisk("pi-dead");
 accepted = "other";
 useClaudeCode(codeCredential("cc-token"));
 item = await claude(clock(), true);
-assert.match(item.reason, /rejected the sign-in \(HTTP 401\)/, "a Claude Code token the endpoint rejects reads as signed out");
+assert.match(
+  item.reason,
+  /rejected the sign-in \(HTTP 401\)\. Sign in again with Claude Code/,
+  "a Claude Code token the endpoint rejects reads as signed out",
+);
 assert.equal(item.status, "unavailable");
 
 begin();
