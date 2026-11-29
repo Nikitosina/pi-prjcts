@@ -63,6 +63,8 @@ export function richMarkdown(markdown: string): string {
     if (fence) {
       const end = fenceEnd(lines, i, fence[1]);
       out.push(fence[2].toLowerCase() === "math" ? line.replace(/math/i, "text") : line, ...lines.slice(i + 1, end + 1));
+      // An unterminated fence is closed, so what the caller appends after it is not code.
+      if (end === i || !closesFence(lines[end], fence[1])) out.push(fence[1]);
       i = end;
       continue;
     }
@@ -124,14 +126,15 @@ const size = (lines: string[]) => lines.join("\n").length;
 
 /** A block bigger than one message is cut by lines; a fence is closed and reopened, a table repeats its header unless that alone is too big. */
 function cut(block: Block, chars: number, blocks: number): Block[] {
-  const fenced = block.kind === "fence",
-    open = fenced ? FENCE.exec(block.lines[0])![1] : "",
-    closed = fenced && block.lines.length > 1 && closesFence(block.lines.at(-1)!, open);
+  const open = block.kind === "fence" ? FENCE.exec(block.lines[0])![1] : "",
+    // An opening line that is itself most of a message cannot be repeated: the block is cut as plain lines.
+    fenced = block.kind === "fence" && block.lines[0].length + open.length <= chars / 4;
+  const closed = fenced && block.lines.length > 1 && closesFence(block.lines.at(-1)!, open);
   const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) <= chars / 4;
   const head = fenced ? [block.lines[0]] : repeat ? block.lines.slice(0, 2) : [],
     tail = fenced ? [open] : [],
     body = block.lines.slice(head.length, closed ? -1 : undefined),
-    kind = block.kind === "table" && !repeat ? "text" : block.kind;
+    kind = (block.kind === "table" && !repeat) || (block.kind === "fence" && !fenced) ? "text" : block.kind;
   const room = Math.max(1, chars - size([...head, ...tail]) - 2);
   const out: Block[] = [];
   let current: string[] = [];
@@ -141,8 +144,11 @@ function cut(block: Block, chars: number, blocks: number): Block[] {
     current = [];
   };
   for (const line of body) {
-    for (let at = 0; at === 0 || at < line.length; at += room) {
-      const piece = line.slice(at, at + room);
+    for (let at = 0, end = 0; at === 0 || at < line.length; at = end) {
+      end = Math.min(line.length, at + room);
+      // Half of a surrogate pair is not text.
+      if (end < line.length && end - at > 1 && /[\uD800-\uDBFF]/.test(line[end - 1])) end--;
+      const piece = line.slice(at, end);
       if (current.length && (size(current) + piece.length + 1 > room || head.length + current.length + 1 > blocks)) flush();
       current.push(piece);
     }

@@ -34,7 +34,9 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
   markdown = markdown.replace(/[\uE000\uE001]/g, "");
   let text = "",
     cursor = 0;
-  for (const match of markdown.matchAll(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`)|(!?)\[([^\]\n]*)\]\(/g)) {
+  for (const match of markdown.matchAll(
+    /(```[\s\S]*?(?:\n[ \t]{0,3}`{3,}[ \t]*(?=\n|$)|$)|~~~[\s\S]*?(?:\n[ \t]{0,3}~{3,}[ \t]*(?=\n|$)|$)|`[^`\n]*`)|(!?)\[([^\]\n]*)\]\(/g,
+  )) {
     if (match[1] || match.index < cursor) continue;
     const start = match.index + match[0].length;
     let end = start,

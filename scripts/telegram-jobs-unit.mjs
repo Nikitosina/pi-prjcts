@@ -532,15 +532,33 @@ try {
       cut.length >= 2 && cut.length <= 4 && cut.every((part) => part.markdown.length <= 32768 - 100),
       `bounded split: ${cut.length}`,
     );
-    assert.ok(
+    assert.equal(
       cut
         .map((part) => part.source)
         .join("")
-        .replaceAll("\n", "").length >=
-        text.replaceAll("\n", "").length - 10,
+        .replaceAll("\n", ""),
+      text.replaceAll("\n", ""),
       "nothing is lost",
     );
   }
+  const odd = [`~~~${"a".repeat(32768)}\n~~~`, `~~~${"a".repeat(32768)}\nx\n~~~`, `${"a".repeat(32765)}😀xx`];
+  for (const text of odd) {
+    const cut = splitRich(text, 0);
+    assert.ok(cut.length >= 1 && cut.every((part) => part.markdown.length <= 32768), "odd input fits");
+    assert.ok(
+      cut.every((part) => !/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(part.source)),
+      "no half emoji",
+    );
+    assert.equal(
+      cut
+        .map((part) => part.source)
+        .join("")
+        .replace(/[\n~]/g, ""),
+      text.replace(/[\n~]/g, ""),
+      "odd input loses nothing",
+    );
+  }
+  assert.equal(richMarkdown("```\nopen"), "```\nopen\n```", "an unterminated fence is closed");
   const richCalls = () => calls.filter((c) => c.method === "sendRichMessage");
   const richErrors = async () => (await bridge.snapshot()).deliveryErrors.filter((e) => e.kind === "rich-rejected");
   const stored = () => JSON.parse(readFileSync(join(root, "telegram.json")));

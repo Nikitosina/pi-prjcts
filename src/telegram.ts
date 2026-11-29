@@ -22,7 +22,7 @@ import {
 } from "./telegram-media.ts";
 import { describeAcceptance, type AcceptanceOutcome } from "./result-acceptance.ts";
 import { escapeHtml, htmlToPlain, markdownToTelegramHtml, splitTelegramHtml, splitTelegramCaption } from "./telegram-html.ts";
-import { blocksOf, richPlain, splitRich } from "./telegram-rich.ts";
+import { RICH_CHARS, blocksOf, richPlain, splitRich } from "./telegram-rich.ts";
 
 type ModelRole = "coordinator" | keyof Project["models"];
 type ModelSelection = { role: "coordinator"; choice: string } | { role: keyof Project["models"]; choice: string | null };
@@ -194,7 +194,7 @@ const ARCHIVED_PREFIX = "📦 ";
 const TOPIC_GONE = /message thread not found|TOPIC_ID_INVALID|TOPIC_DELETED|TOPIC_CLOSED|topic (?:is )?(?:closed|deleted)/i;
 /** A 400 about the destination or the message being edited says nothing about the rich format, so the HTML copy would fail the same way. */
 const DESTINATION_REFUSED =
-  /not modified|to edit not found|chat not found|PEER_ID_INVALID|user is deactivated|bot was blocked|bot was kicked|not enough rights|reply message not found|message thread/i;
+  /not modified|to edit not found|chat not found|PEER_ID_INVALID|user is deactivated|bot was blocked|bot was kicked|not enough rights|reply message not found|message thread|BUTTON|reply markup/i;
 const sameTopic = (a: TopicRef, b: TopicRef) => a.projectId === b.projectId && a.chatId === b.chatId;
 const inThread = (thread?: number) => (thread === undefined ? {} : { message_thread_id: thread });
 const topicLabel = (project: string, chat: string) => `${project} · ${chat}`.replace(/[\uE000\uE001]/g, "");
@@ -1087,12 +1087,13 @@ export function startTelegram(options: {
           ).length <= 1024
         )
           lead++;
-        if (lead && lead < blocks.length) {
+        const grown = extracted.media.reduce((sum, media) => sum + richPlain(media.caption).length, 0);
+        if (lead < blocks.length && grown < RICH_CHARS / 2 && Array.from(htmlToPlain(html(""))).length <= 1024) {
           const rest = blocks
               .slice(lead)
               .map((block) => block.lines.join("\n"))
               .join("\n\n"),
-            chunks = splitRich(rest, `_${richPlain(short)}_`.length + 2);
+            chunks = splitRich(rest, `_${richPlain(short)}_`.length + 2 + grown);
           caption = html(
             blocks
               .slice(0, lead)

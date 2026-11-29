@@ -159,3 +159,5 @@ Proof: `scripts/telegram-jobs-unit.mjs` and `scripts/telegram-media-unit.mjs` (r
 104. A line such as `||private||` starts with a pipe and ends with one, so it was taken for a table row and its spoiler marks stayed live. A table needs a rule row (`|---|`) under its first row.
 105. A line such as `~~~suffix` inside a `~~~` fence is taken for its end, so the code after it is escaped and a split can cut the fence. A fence ends only on a line of the same character, as long as the opening, with nothing else.
 Known and kept (decision for the owner): a connection that drops after Telegram accepted a rich text send is retried, like every text send before this change (`sendMessage` too); only media are held as uncertain.
+106. An oversized fence opener, a half emoji at a cut, an unterminated fence swallowing the footer, a link inside a fence closed by `~~~suffix`, a first block bigger than the caption leaving a table as HTML, and escaped captions growing a rich part past the limit. Each is covered in the jobs and media unit scripts.
+107. `BUTTON_DATA_INVALID` and similar keyboard 400s are not format rejections.

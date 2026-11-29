@@ -520,6 +520,24 @@ try {
   assert.ok(Array.from(htmlToPlain(sends[0].input.caption)).length <= 1024);
   assert.ok(sends[1].input.rich_message.markdown.includes(TABLE));
   assert.match(sends[1].input.rich_message.markdown, /Reply to chat/);
+  // No block fits the caption: the caption is the header alone and the whole text, table included, is rich.
+  reset(`${"Intro sentence. ".repeat(90)}\n\n${TABLE}\n\n![A](${ref("demo.png")})`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.includes(TABLE));
+  // A link inside a fence whose first inner line merely starts with the fence characters is code, not an attachment.
+  reset(`~~~sh\n~~~suffix\n![A](${ref("demo.png")})\n~~~`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendRichMessage"],
+  );
+  assert.equal(extractTelegramMedia(`~~~sh\n~~~suffix\n[x](${ref("demo.png")})\n~~~`).media.length, 0);
   richOn = false;
 
   // 89: an album with one refused item falls back to single files and records only the refused one.
