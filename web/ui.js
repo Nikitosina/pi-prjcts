@@ -22,11 +22,10 @@ export function mountUi(local, host) {
       enabled: true,
     })),
   };
-  const LOCAL = local.storagePrefix + "pi-ui2-ui";
 
   function cached() {
     try {
-      return JSON.parse(localStorage.getItem(LOCAL) || "null");
+      return JSON.parse(localStorage.getItem(window.piUi2Boot.cacheKey()) || "null");
     } catch {
       return null;
     }
@@ -62,7 +61,7 @@ export function mountUi(local, host) {
     state.ui = ui;
     if (repaint) {
       try {
-        localStorage.setItem(LOCAL, JSON.stringify(display)); // also the pre-paint cache read by theme.js
+        localStorage.setItem(window.piUi2Boot.cacheKey(), JSON.stringify(display)); // also the pre-paint cache read by theme.js
       } catch {}
       window.piUi2Boot.apply(display);
       const app = document.querySelector("#app");
@@ -86,11 +85,14 @@ export function mountUi(local, host) {
       if (!queued) await readDisplay();
     } else if (source === host()) await readSummaries();
   }
+  let displayReads = 0; // a read that a newer read or a write has overtaken must not land
   async function readDisplay() {
+    const mine = ++displayReads;
     const result = await local.call("ui-get").catch((error) => {
       fail(error);
       return null;
     });
+    if (mine !== displayReads) return;
     if (result) {
       state.uiRevision = result.revision;
       display = normalize(result.ui);
@@ -140,6 +142,7 @@ export function mountUi(local, host) {
   }
   function writeDisplay(patch) {
     queued++;
+    displayReads++;
     const done = writing.then(async () => {
       for (let attempt = 0; attempt < 2; attempt++) {
         try {

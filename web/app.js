@@ -550,6 +550,7 @@ function signIn(message = "") {
  * Project lists and approvals of every host are followed by their groups (web/hosts.js). */
 function openHostFrame(group, change) {
   if (change.t === "topic" && change.topic === "ui") return void loadUi(group.client); // this machine's look, or the open chat's host's summaries
+  if (change.t === "sync") void loadUi(group.client); // a change made while the stream was down sends no notice
   if (group.client !== openHost()) return;
   if (change.t === "sync") {
     void loadApprovals();

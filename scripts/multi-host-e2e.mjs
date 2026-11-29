@@ -4,7 +4,7 @@
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inboxRelay } from "./lib/inbox-relay.mjs";
 import { createKit, call as tool, say } from "./lib/e2e-kit.mjs";
@@ -569,6 +569,55 @@ try {
             ),
         });
         await homePage.shot("home-page-appearance", { force: true });
+        const homeUi = async (patch) => home.rpc({ action: "ui-set", revision: (await home.rpc({ action: "ui-get" })).revision, patch });
+        const homeHas = async (theme) => (await home.rpc({ action: "ui-get" })).ui.theme === theme;
+        const settleHome = async (theme) => {
+          for (let i = 0; i < 100 && !(await homeHas(theme)); i++) await new Promise((done) => setTimeout(done, 100));
+        };
+        await homePage.evaluate(`document.querySelector('[data-cmd="settings"]').click()`);
+        await homePage.evaluate(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
+        await homePage.waitFor(`!!document.querySelector('#settings [data-theme-option]')`, "Home page Appearance section");
+        const pickTheme = (theme) => homePage.evaluate(`document.querySelector('#settings [data-theme-option="${theme}"]').click()`);
+        const relayPath = (id) => homePage.evaluate(`history.replaceState(null, '', '/h/${id}/')`);
+        const relayA = "A".repeat(43),
+          relayB = "B".repeat(43);
+        // 55: a relay host's startup cache is its own
+        await relayPath(relayA);
+        await pickTheme("midnight");
+        await settleHome("midnight");
+        await relayPath(relayB);
+        await homePage.evaluate(
+          `new Promise((done) => { document.documentElement.dataset.theme = ''; const s = document.createElement('script'); s.src = '/theme.js?again'; s.onload = done; document.head.append(s); })`,
+        );
+        followed.push({
+          label: "55 a relay host's first paint is not another relay host's look",
+          ok: (await homePage.evaluate(`document.documentElement.dataset.theme`)) === "claude",
+        });
+        await relayPath(relayA);
+        await homePage.evaluate(
+          `new Promise((done) => { const s = document.createElement('script'); s.src = '/theme.js?back'; s.onload = done; document.head.append(s); })`,
+        );
+        followed.push({
+          label: "55 a relay host's first paint is its own last look",
+          ok: (await homePage.evaluate(`document.documentElement.dataset.theme`)) === "midnight",
+        });
+        await homePage.evaluate(`history.replaceState(null, '', '/')`);
+        // 57: a read held back until after a Settings write does not undo it
+        await homePage.evaluate(
+          `(() => { const real = window.fetch; window.fetch = async (url, init) => { const response = await real(url, init); if (window.holdUiGet && String(init?.body).includes('"ui-get"')) { window.holdUiGet = false; await new Promise((done) => (window.releaseUiGet = done)); } return response; }; window.holdUiGet = true; })()`,
+        );
+        await homeUi({ theme: "light" });
+        await homePage.waitFor(`!!window.releaseUiGet`, "a ui-get is held");
+        await pickTheme("claude");
+        await settleHome("claude");
+        await homePage.evaluate(
+          `(() => { window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.theme)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); window.releaseUiGet(); })()`,
+        );
+        await new Promise((done) => setTimeout(done, 800));
+        followed.push({
+          label: "57 an older read does not overwrite a saved Appearance",
+          ok: await homePage.evaluate(`!window.seen.includes('light') && document.documentElement.dataset.theme === 'claude'`),
+        });
         writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
         assert.deepEqual(
           followed.filter((item) => !item.ok),
@@ -654,6 +703,19 @@ try {
         await page.waitFor(group(ids.home, "revoked"), "Home Mac revoked");
         await expect("44 a revoked host leaves the open chat", onHost("local"));
         await page.shot("after-revoke", { force: true });
+        // 56: an Appearance changed while the change stream was down shows after the reconnect
+        await home.stopHost();
+        const uiFile = join(home.home, "ui.json");
+        writeFileSync(uiFile, JSON.stringify({ ...JSON.parse(readFileSync(uiFile, "utf8")), theme: "midnight" }));
+        home.startHost();
+        await home.waitHost();
+        followed.push({
+          label: "56 the reconnect rereads Appearance changed while the stream was down",
+          ok: await homePage.waitFor(`document.documentElement.dataset.theme === 'midnight'`, "look after reconnect", 40).then(
+            () => true,
+            () => false,
+          ),
+        });
         writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
         assert.deepEqual(
           followed.filter((item) => !item.ok),
