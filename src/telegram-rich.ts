@@ -1,23 +1,34 @@
+import { closesFence, codeSpans, fenceEnd, fenceOpener } from "./markdown-code.ts";
+
 /** Model Markdown to Telegram rich messages (`sendRichMessage`): text prepared so ordinary prose is not read as rich syntax, and splitting at rich limits. */
 export const RICH_CHARS = 32768;
 export const RICH_BLOCKS = 500;
 
-const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/;
-const TABLE_ROW = /^\s*\|.*\|\s*$/;
-const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
+const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s/;
+const BLOCK_START = /^\s{0,3}(#{1,6}\s|>|([-*_])(\s*\2){2,}\s*$)/;
 
-/** A fence closes on a line of the same character, at least as long, and nothing else. */
-const closesFence = (line: string, open: string) => new RegExp(`^\\s{0,3}\\${open[0]}{${open.length},}\\s*$`).test(line);
-const fenceEnd = (lines: string[], start: number, open: string) => {
-  let end = start + 1;
-  while (end < lines.length && !closesFence(lines[end], open)) end++;
-  return Math.min(end, lines.length - 1);
+const cellsOf = (line: string) => {
+  let row = line.trim();
+  if (row.startsWith("|")) row = row.slice(1);
+  if (row.endsWith("|") && !row.endsWith("\\|")) row = row.slice(0, -1);
+  return row.split(/(?<!\\)\|/);
 };
-/** A table is a row followed by a rule row (`|---|`); a lone `||spoiler||` line is prose. */
+/** A GFM table is a header row and a delimiter row (`---`, `:-:`) with as many cells; its body runs to a blank line or another block. */
 const tableEnd = (lines: string[], start: number) => {
-  if (!TABLE_ROW.test(lines[start]) || lines[start + 1] === undefined || !TABLE_RULE.test(lines[start + 1])) return -1;
+  const header = lines[start],
+    rule = lines[start + 1];
+  if (rule === undefined || !header.includes("|") || !rule.includes("|") || fenceOpener(header)) return -1;
+  const cells = cellsOf(rule);
+  if (!cells.every((cell) => /^\s*:?-+:?\s*$/.test(cell)) || cellsOf(header).length !== cells.length) return -1;
   let end = start + 1;
-  while (end + 1 < lines.length && TABLE_ROW.test(lines[end + 1])) end++;
+  while (
+    end + 1 < lines.length &&
+    lines[end + 1].trim() &&
+    !fenceOpener(lines[end + 1]) &&
+    !BLOCK_START.test(lines[end + 1]) &&
+    !LIST_ITEM.test(lines[end + 1])
+  )
+    end++;
   return end;
 };
 
@@ -31,6 +42,7 @@ function escapeProse(text: string, inTable: boolean): string {
       out += char + next;
       i++;
     } else if (char === "$") out += "\\$";
+    else if (char === "[" && next === "^") out += "\\[";
     else if (char === "=" && next === "=") {
       out += "=\\=";
       i++;
@@ -44,14 +56,14 @@ function escapeProse(text: string, inTable: boolean): string {
 }
 
 function escapeLine(line: string, inTable: boolean): string {
-  return line
-    .split(/(`+[^`\n]*`+)/)
-    .map((piece, index) => (index % 2 ? piece : escapeProse(piece, inTable)))
-    .join("");
+  let out = "",
+    at = 0;
+  for (const [from, to] of codeSpans(line)) {
+    out += escapeProse(line.slice(at, from), inTable) + line.slice(from, to);
+    at = to;
+  }
+  return out + escapeProse(line.slice(at), inTable);
 }
-
-const startsBlock = (line: string) => /^\s{0,3}(#{1,6}\s|([-*_])(\s*\2){2,}\s*$)/.test(line) || TABLE_ROW.test(line);
-const LIST_ITEM = /^\s*([-*+]|\d+[.)])\s/;
 
 /** Telegram joins the lines of a paragraph; model text and chat show them as written, so a line break inside a paragraph becomes a hard one. */
 export function richMarkdown(markdown: string): string {
@@ -59,12 +71,13 @@ export function richMarkdown(markdown: string): string {
     out: string[] = [];
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i],
-      fence = FENCE.exec(line);
+      fence = fenceOpener(line);
     if (fence) {
-      const end = fenceEnd(lines, i, fence[1]);
-      out.push(fence[2].toLowerCase() === "math" ? line.replace(/math/i, "text") : line, ...lines.slice(i + 1, end + 1));
+      const end = fenceEnd(lines, i, fence.marker),
+        math = /^math(?:\s|$)/i.test(fence.info);
+      out.push(math ? line.replace(/math/i, "text") : line, ...lines.slice(i + 1, end + 1));
       // An unterminated fence is closed, so what the caller appends after it is not code.
-      if (end === i || !closesFence(lines[end], fence[1])) out.push(fence[1]);
+      if (end === i || !closesFence(lines[end], fence.marker)) out.push(fence.marker);
       i = end;
       continue;
     }
@@ -80,10 +93,11 @@ export function richMarkdown(markdown: string): string {
       next !== undefined &&
       next.trim() &&
       line.trim() &&
-      !startsBlock(line) &&
-      !FENCE.test(next) &&
-      !startsBlock(next) &&
+      !BLOCK_START.test(line) &&
+      !fenceOpener(next) &&
+      !BLOCK_START.test(next) &&
       !LIST_ITEM.test(next) &&
+      tableEnd(lines, i + 1) < 0 &&
       !/ {2}$|\\$/.test(line);
     out.push(joined ? `${escaped}  ` : escaped);
   }
@@ -104,10 +118,10 @@ export function blocksOf(markdown: string): Block[] {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n"),
     blocks: Block[] = [];
   for (let i = 0; i < lines.length; i++) {
-    const fence = FENCE.exec(lines[i]),
+    const fence = fenceOpener(lines[i]),
       table = tableEnd(lines, i);
     if (fence) {
-      const end = fenceEnd(lines, i, fence[1]);
+      const end = fenceEnd(lines, i, fence.marker);
       blocks.push({ lines: lines.slice(i, end + 1), kind: "fence", count: 1 });
       i = end;
     } else if (table >= 0) {
@@ -115,7 +129,7 @@ export function blocksOf(markdown: string): Block[] {
       i = table;
     } else if (lines[i].trim()) {
       const body = [lines[i]];
-      while (i + 1 < lines.length && lines[i + 1].trim() && !FENCE.test(lines[i + 1]) && tableEnd(lines, i + 1) < 0) body.push(lines[++i]);
+      while (i + 1 < lines.length && lines[i + 1].trim() && !fenceOpener(lines[i + 1]) && tableEnd(lines, i + 1) < 0) body.push(lines[++i]);
       blocks.push({ lines: body, kind: "text", count: body.length });
     }
   }
@@ -126,9 +140,10 @@ const size = (lines: string[]) => lines.join("\n").length;
 
 /** A block bigger than one message is cut by lines; a fence is closed and reopened, a table repeats its header unless that alone is too big. */
 function cut(block: Block, chars: number, blocks: number): Block[] {
-  const open = block.kind === "fence" ? FENCE.exec(block.lines[0])![1] : "",
+  const fence = block.kind === "fence" ? fenceOpener(block.lines[0]) : null,
+    open = fence?.marker ?? "",
     // An opening line that is itself most of a message cannot be repeated: the block is cut as plain lines.
-    fenced = block.kind === "fence" && block.lines[0].length + open.length <= chars / 4;
+    fenced = fence !== null && block.lines[0].length + open.length <= chars / 4;
   const closed = fenced && block.lines.length > 1 && closesFence(block.lines.at(-1)!, open);
   const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) <= chars / 4;
   const head = fenced ? [block.lines[0]] : repeat ? block.lines.slice(0, 2) : [],
@@ -161,39 +176,47 @@ function cut(block: Block, chars: number, blocks: number): Block[] {
 }
 
 export type RichPart = { source: string; markdown: string };
+type Piece = { block: Block; markdown: string };
 
 /**
  * Splits Markdown into parts that each fit a rich message after preparation: `reserve` characters stay free for a header and footer added
- * by the caller. Splits fall between blocks, never inside a code fence or a table unless one alone exceeds a message.
+ * by the caller. Splits fall between blocks, never inside a code fence or a table unless one alone exceeds a message. Blocks are measured
+ * as prepared, so escaping never cuts a block that fits whole.
  */
 export function splitRich(source: string, reserve = 0, blocks = RICH_BLOCKS - 4): RichPart[] {
   const limit = RICH_CHARS - reserve;
-  const fit = (text: string, budget: number): RichPart[] => {
-    const parts: RichPart[] = [];
-    let current: Block[] = [],
-      length = 0,
-      count = 0;
-    const flush = () => {
-      if (!current.length) return;
-      const joined = current.map((block) => block.lines.join("\n")).join("\n\n"),
-        markdown = richMarkdown(joined);
-      // Escaping can grow a part past the limit: split that part's source again, smaller in proportion.
-      if (markdown.length > limit && budget > 8) parts.push(...fit(joined, Math.floor((budget * limit * 0.9) / markdown.length)));
-      else parts.push({ source: joined, markdown });
-      current = [];
-      length = count = 0;
-    };
-    for (const block of blocksOf(text)) {
-      for (const piece of size(block.lines) > budget || block.count > blocks ? cut(block, budget, blocks) : [block]) {
-        const add = size(piece.lines) + 2;
-        if (current.length && (length + add > budget || count + piece.count > blocks)) flush();
-        current.push(piece);
-        length += add;
-        count += piece.count;
-      }
-    }
-    flush();
-    return parts;
+  const prepare = (block: Block): Piece => ({ block, markdown: richMarkdown(block.lines.join("\n")) });
+  const pieces = (block: Block): Piece[] => {
+    const piece = prepare(block);
+    if (piece.markdown.length <= limit && block.count <= blocks) return [piece];
+    const plain = size(block.lines),
+      chars = Math.max(8, Math.floor(Math.min(limit, (limit * plain * 0.9) / piece.markdown.length))),
+      cutBlocks = cut(block, chars, blocks);
+    // A cut that makes no progress (a tiny limit) is taken as it is.
+    if (cutBlocks.length === 1 && size(cutBlocks[0].lines) >= plain) return [prepare(cutBlocks[0])];
+    return cutBlocks.flatMap(pieces);
   };
-  return fit(source, limit);
+  const parts: RichPart[] = [];
+  let current: Piece[] = [],
+    length = 0,
+    count = 0;
+  const flush = () => {
+    if (!current.length) return;
+    parts.push({
+      source: current.map((piece) => piece.block.lines.join("\n")).join("\n\n"),
+      markdown: current.map((piece) => piece.markdown).join("\n\n"),
+    });
+    current = [];
+    length = count = 0;
+  };
+  for (const block of blocksOf(source))
+    for (const piece of pieces(block)) {
+      const add = piece.markdown.length + (current.length ? 2 : 0);
+      if (current.length && (length + add > limit || count + piece.block.count > blocks)) flush();
+      length += piece.markdown.length + (current.length ? 2 : 0);
+      count += piece.block.count;
+      current.push(piece);
+    }
+  flush();
+  return parts;
 }

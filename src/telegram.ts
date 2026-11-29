@@ -109,10 +109,13 @@ export class TelegramRequestNotSentError extends Error {}
 class TelegramError extends Error {
   code: number;
   retryAfter?: number;
-  constructor(message: string, code: number, retryAfter?: number) {
+  /** The Bot API's own description, set only when the answer was a well-formed error (`ok: false` with `error_code` and `description`). */
+  apiDescription?: string;
+  constructor(message: string, code: number, retryAfter?: number, apiDescription?: string) {
     super(message);
     this.code = code;
     this.retryAfter = retryAfter;
+    this.apiDescription = apiDescription;
   }
 }
 
@@ -192,6 +195,8 @@ const COMMANDS_RETRY_MS = [1000, 5000, 30_000, 120_000];
 const TOPIC_NAME_MAX = 128;
 const ARCHIVED_PREFIX = "📦 ";
 const TOPIC_GONE = /message thread not found|TOPIC_ID_INVALID|TOPIC_DELETED|TOPIC_CLOSED|topic (?:is )?(?:closed|deleted)/i;
+/** What Telegram says when it refuses rich content or does not know the rich method (an old Bot API server). */
+const RICH_NOT_SUPPORTED = /can't parse|cannot parse|parse entities|\brich\b|markdown|method not found|message text is empty/i;
 /** A 400 about the destination or the message being edited says nothing about the rich format, so the HTML copy would fail the same way. */
 const DESTINATION_REFUSED =
   /not modified|to edit not found|chat not found|PEER_ID_INVALID|user is deactivated|bot was blocked|bot was kicked|not enough rights|reply message not found|message thread|BUTTON|reply markup/i;
@@ -310,10 +315,12 @@ export function startTelegram(options: {
     state.deliveryErrors = [...(state.deliveryErrors ?? []), error].slice(-20);
     persist();
   };
-  /** Only a 4xx answer proves no message was created; 5xx and network errors are uncertain and never fall back. */
+  /** Only a well-formed Bot API error about the rich format or an unknown method proves no message was created; a bare 4xx, 5xx and network errors are uncertain and never fall back. */
   const richRejected = (error: unknown): error is TelegramError =>
     error instanceof TelegramError &&
     (error.code === 400 || error.code === 404) &&
+    error.apiDescription !== undefined &&
+    RICH_NOT_SUPPORTED.test(error.apiDescription) &&
     !TOPIC_GONE.test(error.message) &&
     !DESTINATION_REFUSED.test(error.message);
   const recordRichRejection = (error: TelegramError, method: string, where?: { seq: number; part: number }) =>
@@ -369,6 +376,7 @@ export function startTelegram(options: {
     const raw: unknown = await response.json().catch(() => null);
     const data = telegramResponse.Check(raw) ? raw : null;
     if (!data?.ok) {
+      const wellFormed = data?.ok === false && data.error_code !== undefined && data.description !== undefined;
       const description = redact(data?.description ?? `HTTP ${response.status}`, token, chatId),
         code = data?.error_code ?? response.status;
       recordError({
@@ -380,7 +388,12 @@ export function startTelegram(options: {
         description,
         descriptionProvided: data?.description !== undefined,
       });
-      throw new TelegramError(`Telegram ${method}: ${description}`, code, data?.parameters?.retry_after);
+      throw new TelegramError(
+        `Telegram ${method}: ${description}`,
+        code,
+        data?.parameters?.retry_after,
+        wellFormed ? data.description : undefined,
+      );
     }
     return data.result as T;
   }
@@ -1088,8 +1101,7 @@ export function startTelegram(options: {
         )
           lead++;
         const grown = extracted.media.reduce((sum, media) => sum + richPlain(media.caption).length, 0);
-        const tabular = blocks.some((block) => block.kind !== "text");
-        if (lead < blocks.length && (lead > 0 || tabular) && grown < RICH_CHARS * 0.9 && Array.from(htmlToPlain(html(""))).length <= 1024) {
+        if (lead < blocks.length && grown < RICH_CHARS * 0.9 && Array.from(htmlToPlain(html(""))).length <= 1024) {
           const rest = blocks
               .slice(lead)
               .map((block) => block.lines.join("\n"))

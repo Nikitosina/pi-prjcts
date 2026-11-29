@@ -87,6 +87,20 @@ for (const text of [
   "[Local](/etc/passwd)",
 ])
   assert.equal(extractTelegramMedia(text).media.length, 0);
+// telegram-failures.md 108, 112, 115: one CommonMark fence and code span scanner.
+const demoLink = `[x](${ref("demo.png")})`;
+for (const [text, count] of [
+  [`use \`\`\`x\`\`\` inline\n${demoLink}`, 1],
+  [`~~~\n~~~\`\n${demoLink}\n~~~`, 0],
+  [`\`\`\`\n\`\`\`x\n${demoLink}\n\`\`\``, 0],
+  [`\`\`\`python linenums\n${demoLink}\n\`\`\``, 0],
+  [`   ~~~ {.py a=1}\n${demoLink}\n  ~~~  \n${demoLink}`, 1],
+  [`\`\`\`js\`\n${demoLink}`, 1],
+  [`\\\`${demoLink}\\\``, 1],
+  [`\`\`a \` ${demoLink}\`\``, 0],
+  [`\`a\`\` ${demoLink}`, 1],
+])
+  assert.equal(extractTelegramMedia(text).media.length, count, JSON.stringify(text));
 const fakeCredential = "999999999:FAKE_CREDENTIAL_FOR_REDACTION_ONLY";
 assert.equal(
   redactTelegramError(
@@ -529,6 +543,15 @@ try {
     ["sendPhoto", "sendRichMessage"],
   );
   assert.ok(sends[1].input.rich_message.markdown.includes(TABLE));
+  // 114: a long first paragraph after an attachment is rich as well, never HTML.
+  reset(`![A](${ref("demo.png")}) ${"Long sentence. ".repeat(120)}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.includes("Long sentence."));
   // A link inside a fence whose first inner line merely starts with the fence characters is code, not an attachment.
   reset(`~~~sh\n~~~suffix\n![A](${ref("demo.png")})\n~~~`);
   start();

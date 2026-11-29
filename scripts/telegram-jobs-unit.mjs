@@ -43,8 +43,9 @@ const server = createServer(async (req, res) => {
   const entry = { method, input };
   calls.push(entry);
   if (isRich && richFault) {
-    const { code, description } = richFault;
+    const { code, description, raw } = richFault;
     richFault = null;
+    if (raw !== undefined) return (res.writeHead(code), res.end(raw));
     return reply({ ok: false, error_code: code, description }, code);
   }
   if (method === "setMyCommands" && commandFaults.length) {
@@ -510,14 +511,14 @@ try {
   const pressed = await until(() => calls.find((c) => c.method === "sendMessage"));
   assert.equal(pressed.input.message_thread_id, progressThread, "the reply to a press stays in the topic");
   // Rich messages (telegram-failures.md 90-99): text goes out as rich Markdown, with the same topic, buttons and reply routing.
-  const { richMarkdown, splitRich } = await import("../src/telegram-rich.ts");
+  const { richMarkdown, splitRich, blocksOf } = await import("../src/telegram-rich.ts");
   assert.equal(richMarkdown("costs $5 and $10, $HOME"), "costs \\$5 and \\$10, \\$HOME");
   assert.equal(
     richMarkdown("a == b, x || y, <u>raw</u> and </b> and <!-- c -->"),
     "a =\\= b, x |\\| y, \\<u>raw\\</u> and \\</b> and \\<!-- c -->",
   );
   assert.equal(richMarkdown("keep \\$5 and `$x == y || z` and 1 < 2"), "keep \\$5 and `$x == y || z` and 1 < 2");
-  assert.equal(richMarkdown("| a || b |\n|---|---|\n| $1 | == |"), "| a || b |\n|---|---|\n| \\$1 | =\\= |");
+  assert.equal(richMarkdown("| a || b |\n|---|---|---|\n| $1 | | == |"), "| a || b |\n|---|---|---|\n| \\$1 | | =\\= |");
   assert.equal(richMarkdown("```math\n$x$ == 1\n```"), "```text\n$x$ == 1\n```");
   assert.equal(richMarkdown("one\ntwo\n\n- a\n- b\n\n# H\nlast"), "one  \ntwo\n\n- a\n- b\n\n# H\nlast");
   const pipes = "```sh\necho a || b | grep $X ==\n| not | a table |\n```";
@@ -564,6 +565,46 @@ try {
       "odd input loses nothing",
     );
   }
+  // telegram-failures.md 109: escaping growth never cuts a block that fits whole.
+  const grownFence = `\`\`\`\n${"x".repeat(25000)}\n\`\`\``;
+  const grownText = `${"$".repeat(7000)}\n\n${grownFence}`;
+  const grown = splitRich(grownText, 0);
+  assert.ok(grown.length === 2 && grown.every((part) => part.markdown.length <= 32768), `grown: ${grown.map((p) => p.markdown.length)}`);
+  assert.equal(grown.filter((part) => part.markdown.includes("x".repeat(25000))).length, 1, "the fence stays whole");
+  const grownTable = `${"$".repeat(7000)}\n\n| k | v |\n|---|---|\n${Array.from({ length: 450 }, (_, i) => `| r${i} | ${"y".repeat(40)} |`).join("\n")}`;
+  const grownParts = splitRich(grownTable, 0);
+  assert.ok(grownParts.every((part) => part.markdown.length <= 32768));
+  assert.equal(
+    grownParts.filter((part) => part.source.includes("| r0 |") && part.source.includes("| r449 |")).length,
+    1,
+    "the table stays whole",
+  );
+  // 111: footnotes are literal.
+  assert.equal(richMarkdown("see[^1] and `[^2]`\n\n[^1]: note $x"), "see\\[^1] and `[^2]`\n\n\\[^1]: note \\$x");
+  // 112: CommonMark code spans.
+  assert.equal(richMarkdown("\\`$x$\\` and <details>"), "\\`\\$x\\$\\` and \\<details>");
+  assert.equal(richMarkdown("`$x$`` $y"), "`\\$x\\$`` \\$y");
+  assert.equal(richMarkdown("``a ` $b`` $c"), "``a ` $b`` \\$c");
+  // 113: GFM tables without outer pipes and with one-dash cells; a cut table repeats its header.
+  const kinds = (text) => blocksOf(text).map((b) => b.kind);
+  assert.deepEqual(kinds("A | B\n--- | ---\n1 | 2"), ["table"]);
+  assert.deepEqual(kinds("| a |\n|-|\n| 1 |"), ["table"]);
+  assert.deepEqual(kinds("a | b | c\n--- | ---\n1 | 2 | 3"), ["text"], "cell counts differ");
+  assert.deepEqual(kinds("Title\n---\ntext"), ["text"]);
+  assert.deepEqual(kinds("x | y\nplain"), ["text"]);
+  const noPipes = `A | B\n--- | ---\n${Array.from({ length: 3000 }, (_, i) => `r${i} | ${"v".repeat(12)}`).join("\n")}`;
+  const noPipeParts = splitRich(noPipes, 0);
+  assert.ok(
+    noPipeParts.length >= 2 && noPipeParts.every((part) => part.source.startsWith("A | B\n--- | ---\n")),
+    "header repeats in every part",
+  );
+  assert.ok(noPipeParts.every((part) => part.markdown.length <= 32768));
+  // 108, 115: info strings with spaces are fences.
+  const attrs = "```python linenums\n$x$ == 1 || 2\n```";
+  assert.equal(richMarkdown(attrs), attrs);
+  assert.equal(richMarkdown("```math foo\n$x$\n```"), "```text foo\n$x$\n```");
+  assert.deepEqual(kinds(`${attrs}\n\nafter`), ["fence", "text"]);
+  assert.equal(richMarkdown("use ```x``` and $5"), "use ```x``` and \\$5", "inline triple backticks are no fence");
   assert.equal(richMarkdown("```\nopen"), "```\nopen\n```", "an unterminated fence is closed");
   const richCalls = () => calls.filter((c) => c.method === "sendRichMessage");
   const richErrors = async () => (await bridge.snapshot()).deliveryErrors.filter((e) => e.kind === "rich-rejected");
@@ -732,6 +773,27 @@ try {
   const tables = await send(15, `${prose(250)}\n\n| k | v |\n|---|---|\n${rows}\n`);
   assert.ok(tables.length >= 2);
   assert.ok(tables.filter((part) => part.includes("| r0 |") && part.includes("| r299 |")).length === 1, "the table is whole in one part");
+  // telegram-failures.md 110: a bare or malformed answer is no proof the message was not created, so there is no HTML copy.
+  for (const [seq, fault] of [
+    [20, { code: 400, raw: "" }],
+    [21, { code: 404, raw: "<html>Not Found</html>" }],
+    [22, { code: 400, raw: "{}" }],
+    [23, { code: 400, raw: JSON.stringify({ ok: false, description: "Bad Request: can't parse rich message" }) }],
+    [24, { code: 400, raw: JSON.stringify({ ok: false, error_code: 400 }) }],
+    [25, { code: 400, description: "Bad Request: wrong file identifier" }],
+  ]) {
+    calls = [];
+    richFault = fault;
+    notices.push(notice(seq, { text: `BARE ${seq}` }));
+    await bridge.flush();
+    await until(() => richCalls().length === 2);
+    assert.ok(
+      calls.every((c) => c.method === "sendRichMessage"),
+      `no HTML copy for ${JSON.stringify(fault)}`,
+    );
+    assert.equal((await richErrors()).filter((e) => e.seq === seq).length, 0);
+  }
+
   console.log("telegram-jobs-unit ok");
 } finally {
   bridge.close();

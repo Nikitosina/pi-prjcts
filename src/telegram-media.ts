@@ -1,5 +1,6 @@
 import { closeSync, readSync } from "node:fs";
 import { basename } from "node:path";
+import { codeRanges } from "./markdown-code.ts";
 import { ArtifactError, openArtifact } from "./artifacts.ts";
 
 export const TELEGRAM_FILE_LIMIT = 50_000_000;
@@ -34,10 +35,9 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
   markdown = markdown.replace(/[\uE000\uE001]/g, "");
   let text = "",
     cursor = 0;
-  for (const match of markdown.matchAll(
-    /((?<fence>`{3,}|~{3,})[\s\S]*?(?:\n[ \t]{0,3}\k<fence>[`~]*[ \t]*(?=\r?\n|$)|$)|`[^`\n]*`)|(!?)\[([^\]\n]*)\]\(/g,
-  )) {
-    if (match[1] || match.index < cursor) continue;
+  const code = codeRanges(markdown);
+  for (const match of markdown.matchAll(/(!?)\[([^\]\n]*)\]\(/g)) {
+    if (match.index < cursor || code.some(([from, to]) => match.index >= from && match.index < to)) continue;
     const start = match.index + match[0].length;
     let end = start,
       depth = 1;
@@ -47,8 +47,8 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
     }
     if (depth !== 0) continue;
     const ref = markdown.slice(start, end);
-    if (!match[3] && !ref.startsWith("artifact:")) continue;
-    const index = media.push({ ref, caption: match[4] }) - 1;
+    if (!match[1] && !ref.startsWith("artifact:")) continue;
+    const index = media.push({ ref, caption: match[2] }) - 1;
     text += markdown.slice(cursor, match.index) + `\uE000${index}\uE001`;
     cursor = end + 1;
   }
