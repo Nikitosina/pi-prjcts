@@ -528,9 +528,13 @@ try {
   assert.equal(richMarkdown(tilde), tilde, "a longer line starting with the fence is code, not its end");
   const hugeHead = `|${"x".repeat(40000)}|\n|---|\n|1|`;
   for (const text of [hugeHead, `|${"x".repeat(40000)}|\n|---|`, "$".repeat(20000), "==".repeat(20000)]) {
-    const cut = splitRich(text, 100);
+    const cut = splitRich(text, { head: 100, foot: 100 });
     assert.ok(
-      cut.length >= 2 && cut.length <= 4 && cut.every((part) => part.markdown.length <= 32768 - 100),
+      cut.length >= 2 &&
+        cut.length <= 4 &&
+        cut.every((part) => part.markdown.length <= 32768) &&
+        cut[0].markdown.length <= 32768 - 100 &&
+        cut.at(-1).markdown.length <= 32768 - 100,
       `bounded split: ${cut.length}`,
     );
     assert.equal(
@@ -550,7 +554,7 @@ try {
     `${"a".repeat(32765)}😀xx`,
   ];
   for (const text of odd) {
-    const cut = splitRich(text, 0);
+    const cut = splitRich(text);
     assert.ok(cut.length >= 1 && cut.every((part) => part.markdown.length <= 32768), "odd input fits");
     assert.ok(
       cut.every((part) => !/[\uD800-\uDBFF]$|^[\uDC00-\uDFFF]/.test(part.source)),
@@ -568,11 +572,11 @@ try {
   // telegram-failures.md 109: escaping growth never cuts a block that fits whole.
   const grownFence = `\`\`\`\n${"x".repeat(25000)}\n\`\`\``;
   const grownText = `${"$".repeat(7000)}\n\n${grownFence}`;
-  const grown = splitRich(grownText, 0);
+  const grown = splitRich(grownText);
   assert.ok(grown.length === 2 && grown.every((part) => part.markdown.length <= 32768), `grown: ${grown.map((p) => p.markdown.length)}`);
   assert.equal(grown.filter((part) => part.markdown.includes("x".repeat(25000))).length, 1, "the fence stays whole");
   const grownTable = `${"$".repeat(7000)}\n\n| k | v |\n|---|---|\n${Array.from({ length: 450 }, (_, i) => `| r${i} | ${"y".repeat(40)} |`).join("\n")}`;
-  const grownParts = splitRich(grownTable, 0);
+  const grownParts = splitRich(grownTable);
   assert.ok(grownParts.every((part) => part.markdown.length <= 32768));
   assert.equal(
     grownParts.filter((part) => part.source.includes("| r0 |") && part.source.includes("| r449 |")).length,
@@ -593,7 +597,7 @@ try {
   assert.deepEqual(kinds("Title\n---\ntext"), ["text"]);
   assert.deepEqual(kinds("x | y\nplain"), ["text"]);
   const noPipes = `A | B\n--- | ---\n${Array.from({ length: 3000 }, (_, i) => `r${i} | ${"v".repeat(12)}`).join("\n")}`;
-  const noPipeParts = splitRich(noPipes, 0);
+  const noPipeParts = splitRich(noPipes);
   assert.ok(
     noPipeParts.length >= 2 && noPipeParts.every((part) => part.source.startsWith("A | B\n--- | ---\n")),
     "header repeats in every part",
@@ -605,6 +609,30 @@ try {
   assert.equal(richMarkdown("```math foo\n$x$\n```"), "```text foo\n$x$\n```");
   assert.deepEqual(kinds(`${attrs}\n\nafter`), ["fence", "text"]);
   assert.equal(richMarkdown("use ```x``` and $5"), "use ```x``` and \\$5", "inline triple backticks are no fence");
+  // 116: a code span crosses a line break; a long header is repeated; decoration is kept free only where it is added; a huge fence does not throw.
+  assert.equal(richMarkdown("`a\n$b` $c"), "`a\n$b` \\$c");
+  assert.equal(richMarkdown("`a\n\n$b` $c"), "`a\n\n\\$b` \\$c", "a blank line ends a paragraph, so no span crosses it");
+  const wideHead = `| ${"h".repeat(9000)} | v |\n|---|---|\n${Array.from({ length: 450 }, (_, i) => `| r${i} | ${"y".repeat(60)} |`).join("\n")}`;
+  const wideParts = splitRich(wideHead);
+  assert.ok(
+    wideParts.length >= 2 && wideParts.every((part) => part.source.startsWith(`| ${"h".repeat(9000)} | v |\n|---|---|\n`)),
+    "a long header is repeated",
+  );
+  const middle = splitRich(`intro\n\n\`\`\`\n${"x".repeat(32750)}\n\`\`\`\n\noutro`, { head: 40, foot: 40 });
+  assert.equal(
+    middle.filter((part) => part.markdown.includes("x".repeat(32750))).length,
+    1,
+    "a fence that fits a whole message stays whole",
+  );
+  assert.ok(middle.length === 3 && middle[1].markdown.length <= 32768);
+  const tight = splitRich(`\`\`\`\n${"x".repeat(32760)}\n\`\`\``, { head: 40, foot: 40 });
+  assert.equal(tight.length, 3, "header and footer stand alone when the fence takes the whole message");
+  const huge = splitRich(`\`\`\`\n${"a\n".repeat(200000)}\`\`\``);
+  assert.ok(huge.length >= 12 && huge.every((part) => part.markdown.length <= 32768), "a fence of 200000 lines is cut");
+  const expanded = splitRich("a \uE0000\uE001 b \uE0001\uE001 c", {
+    expand: (text) => text.replace(/\uE000\d+\uE001/g, "x".repeat(20000)),
+  });
+  assert.ok(expanded.length >= 2 && expanded.every((part) => part.markdown.length <= 32768), "placeholders count at their final size");
   assert.equal(richMarkdown("```\nopen"), "```\nopen\n```", "an unterminated fence is closed");
   const richCalls = () => calls.filter((c) => c.method === "sendRichMessage");
   const richErrors = async () => (await bridge.snapshot()).deliveryErrors.filter((e) => e.kind === "rich-rejected");
@@ -781,6 +809,7 @@ try {
     [23, { code: 400, raw: JSON.stringify({ ok: false, description: "Bad Request: can't parse rich message" }) }],
     [24, { code: 400, raw: JSON.stringify({ ok: false, error_code: 400 }) }],
     [25, { code: 400, description: "Bad Request: wrong file identifier" }],
+    [26, { code: 400, description: "Bad Request: can't parse reply parameters JSON object" }],
   ]) {
     calls = [];
     richFault = fault;

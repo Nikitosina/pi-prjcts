@@ -55,7 +55,7 @@ function escapeProse(text: string, inTable: boolean): string {
   return out;
 }
 
-function escapeLine(line: string, inTable: boolean): string {
+function escapeText(line: string, inTable: boolean): string {
   let out = "",
     at = 0;
   for (const [from, to] of codeSpans(line)) {
@@ -68,14 +68,40 @@ function escapeLine(line: string, inTable: boolean): string {
 /** Telegram joins the lines of a paragraph; model text and chat show them as written, so a line break inside a paragraph becomes a hard one. */
 export function richMarkdown(markdown: string): string {
   const lines = markdown.replace(/\r\n?/g, "\n").split("\n"),
-    out: string[] = [];
+    out: string[] = [],
+    escaped: string[] = [],
+    insideCode = new Set<number>();
+  // A code span may cross a line break, so prose is escaped a paragraph at a time.
+  for (let i = 0; i < lines.length;) {
+    const fence = fenceOpener(lines[i]),
+      table = tableEnd(lines, i);
+    if (fence) i = fenceEnd(lines, i, fence.marker) + 1;
+    else if (table >= 0) for (; i <= table; i++) escaped[i] = escapeText(lines[i], true);
+    else if (!lines[i].trim()) escaped[i++] = "";
+    else {
+      let end = i;
+      while (end + 1 < lines.length && lines[end + 1].trim() && !fenceOpener(lines[end + 1]) && tableEnd(lines, end + 1) < 0) end++;
+      const paragraph = lines.slice(i, end + 1).join("\n"),
+        spans = codeSpans(paragraph);
+      escapeText(paragraph, false)
+        .split("\n")
+        .forEach((line, k) => (escaped[i + k] = line));
+      for (let k = 0, at = 0; k < end - i; k++) {
+        at += lines[i + k].length;
+        if (spans.some(([from, to]) => at > from && at < to)) insideCode.add(i + k);
+        at++;
+      }
+      i = end + 1;
+    }
+  }
   for (let i = 0; i < lines.length; i++) {
     const line = lines[i],
       fence = fenceOpener(line);
     if (fence) {
       const end = fenceEnd(lines, i, fence.marker),
         math = /^math(?:\s|$)/i.test(fence.info);
-      out.push(math ? line.replace(/math/i, "text") : line, ...lines.slice(i + 1, end + 1));
+      out.push(math ? line.replace(/math/i, "text") : line);
+      for (let k = i + 1; k <= end; k++) out.push(lines[k]);
       // An unterminated fence is closed, so what the caller appends after it is not code.
       if (end === i || !closesFence(lines[end], fence.marker)) out.push(fence.marker);
       i = end;
@@ -83,23 +109,23 @@ export function richMarkdown(markdown: string): string {
     }
     const table = tableEnd(lines, i);
     if (table >= 0) {
-      for (; i <= table; i++) out.push(escapeLine(lines[i], true));
+      for (; i <= table; i++) out.push(escaped[i]);
       i--;
       continue;
     }
-    const escaped = escapeLine(line, false),
-      next = lines[i + 1];
+    const next = lines[i + 1];
     const joined =
       next !== undefined &&
       next.trim() &&
       line.trim() &&
+      !insideCode.has(i) &&
       !BLOCK_START.test(line) &&
       !fenceOpener(next) &&
       !BLOCK_START.test(next) &&
       !LIST_ITEM.test(next) &&
       tableEnd(lines, i + 1) < 0 &&
       !/ {2}$|\\$/.test(line);
-    out.push(joined ? `${escaped}  ` : escaped);
+    out.push(joined ? `${escaped[i]}  ` : escaped[i]);
   }
   return out.join("\n");
 }
@@ -145,7 +171,7 @@ function cut(block: Block, chars: number, blocks: number): Block[] {
     // An opening line that is itself most of a message cannot be repeated: the block is cut as plain lines.
     fenced = fence !== null && block.lines[0].length + open.length <= chars / 4;
   const closed = fenced && block.lines.length > 1 && closesFence(block.lines.at(-1)!, open);
-  const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) <= chars / 4;
+  const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) <= chars / 2;
   const head = fenced ? [block.lines[0]] : repeat ? block.lines.slice(0, 2) : [],
     tail = fenced ? [open] : [],
     body = block.lines.slice(head.length, closed ? -1 : undefined),
@@ -179,44 +205,53 @@ export type RichPart = { source: string; markdown: string };
 type Piece = { block: Block; markdown: string };
 
 /**
- * Splits Markdown into parts that each fit a rich message after preparation: `reserve` characters stay free for a header and footer added
- * by the caller. Splits fall between blocks, never inside a code fence or a table unless one alone exceeds a message. Blocks are measured
- * as prepared, so escaping never cuts a block that fits whole.
+ * Splits Markdown into parts that each fit a rich message after preparation. The caller adds `head` characters before the first part and
+ * `foot` after the last; `expand` turns placeholders of the source into the text that replaces them, so they count at their final size.
+ * Splits fall between blocks, never inside a code fence or a table unless one alone exceeds a message. Blocks are measured as prepared,
+ * so escaping never cuts a block that fits whole.
  */
-export function splitRich(source: string, reserve = 0, blocks = RICH_BLOCKS - 4): RichPart[] {
-  const limit = RICH_CHARS - reserve;
-  const prepare = (block: Block): Piece => ({ block, markdown: richMarkdown(block.lines.join("\n")) });
+export function splitRich(
+  source: string,
+  { head = 0, foot = 0, expand = (text: string) => text }: { head?: number; foot?: number; expand?: (text: string) => string } = {},
+  blocks = RICH_BLOCKS - 4,
+): RichPart[] {
+  const prepare = (block: Block): Piece => ({ block, markdown: richMarkdown(expand(block.lines.join("\n"))) });
   const pieces = (block: Block): Piece[] => {
     const piece = prepare(block);
-    if (piece.markdown.length <= limit && block.count <= blocks) return [piece];
+    if (piece.markdown.length <= RICH_CHARS && block.count <= blocks) return [piece];
     const plain = size(block.lines),
-      chars = Math.max(8, Math.floor(Math.min(limit, (limit * plain * 0.9) / piece.markdown.length))),
+      chars = Math.max(8, Math.floor(Math.min(RICH_CHARS, (RICH_CHARS * plain * 0.9) / piece.markdown.length))),
       cutBlocks = cut(block, chars, blocks);
     // A cut that makes no progress (a tiny limit) is taken as it is.
     if (cutBlocks.length === 1 && size(cutBlocks[0].lines) >= plain) return [prepare(cutBlocks[0])];
     return cutBlocks.flatMap(pieces);
   };
-  const parts: RichPart[] = [];
+  const parts: Piece[][] = [];
   let current: Piece[] = [],
     length = 0,
     count = 0;
   const flush = () => {
-    if (!current.length) return;
-    parts.push({
-      source: current.map((piece) => piece.block.lines.join("\n")).join("\n\n"),
-      markdown: current.map((piece) => piece.markdown).join("\n\n"),
-    });
+    if (current.length) parts.push(current);
     current = [];
     length = count = 0;
   };
   for (const block of blocksOf(source))
     for (const piece of pieces(block)) {
-      const add = piece.markdown.length + (current.length ? 2 : 0);
-      if (current.length && (length + add > limit || count + piece.block.count > blocks)) flush();
+      const add = piece.markdown.length + (current.length ? 2 : 0),
+        cap = RICH_CHARS - (parts.length ? 0 : head);
+      if (current.length && (length + add > cap || count + piece.block.count > blocks)) flush();
+      // A block that fits a message whole but not with the header goes to the next message; the header then stands alone.
+      else if (!current.length && !parts.length && piece.markdown.length > cap) parts.push([]);
       length += piece.markdown.length + (current.length ? 2 : 0);
       count += piece.block.count;
       current.push(piece);
     }
   flush();
-  return parts;
+  const last = parts.at(-1);
+  if (last && last.reduce((sum, piece) => sum + piece.markdown.length + 2, -2) > RICH_CHARS - foot - (parts.length === 1 ? head : 0))
+    parts.push([]);
+  return parts.map((part) => ({
+    source: part.map((piece) => piece.block.lines.join("\n")).join("\n\n"),
+    markdown: part.map((piece) => piece.markdown).join("\n\n"),
+  }));
 }

@@ -49,24 +49,33 @@ export function codeSpans(line: string): [number, number][] {
   return spans;
 }
 
-/** Character ranges of a document that are code: fenced blocks (to the end when never closed) and inline spans. */
+/** Character ranges of a document that are code: fenced blocks (to the end when never closed) and inline spans, which may cross a line break inside a paragraph. */
 export function codeRanges(markdown: string): [number, number][] {
-  const ranges: [number, number][] = [],
-    lines = markdown.split("\n");
-  let offset = 0;
+  // A lone CR is a line break too; the replacement keeps every offset.
+  const lines = markdown.replace(/\r(?!\n)/g, "\n").split("\n"),
+    ranges: [number, number][] = [];
+  let offset = 0,
+    run: { start: number; lines: string[] } | null = null;
+  const endRun = () => {
+    if (run) for (const [from, to] of codeSpans(run.lines.join("\n"))) ranges.push([run.start + from, run.start + to]);
+    run = null;
+  };
   for (let i = 0; i < lines.length; i++) {
     const fence = fenceOpener(lines[i]);
     if (fence) {
+      endRun();
       const end = fenceEnd(lines, i, fence.marker);
       let length = 0;
       for (let k = i; k <= end; k++) length += lines[k].length + 1;
       ranges.push([offset, offset + length]);
       offset += length;
       i = end;
-      continue;
+    } else {
+      if (!lines[i].trim()) endRun();
+      else (run ??= { start: offset, lines: [] }).lines.push(lines[i]);
+      offset += lines[i].length + 1;
     }
-    for (const [from, to] of codeSpans(lines[i])) ranges.push([offset + from, offset + to]);
-    offset += lines[i].length + 1;
   }
+  endRun();
   return ranges;
 }

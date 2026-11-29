@@ -35,9 +35,15 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
   markdown = markdown.replace(/[\uE000\uE001]/g, "");
   let text = "",
     cursor = 0;
-  const code = codeRanges(markdown);
-  for (const match of markdown.matchAll(/(!?)\[([^\]\n]*)\]\(/g)) {
-    if (match.index < cursor || code.some(([from, to]) => match.index >= from && match.index < to)) continue;
+  const code = codeRanges(markdown),
+    links = /(!?)\[([^\]\n]*)\]\(/g;
+  for (let match = links.exec(markdown); match; match = links.exec(markdown)) {
+    if (code.some(([from, to]) => match!.index >= from && match!.index < to)) {
+      // The bracket belongs to code: a real link may open right after it.
+      links.lastIndex = match.index + 1;
+      continue;
+    }
+    if (match.index < cursor) continue;
     const start = match.index + match[0].length;
     let end = start,
       depth = 1;

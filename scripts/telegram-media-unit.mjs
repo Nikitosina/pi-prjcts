@@ -99,6 +99,9 @@ for (const [text, count] of [
   [`\\\`${demoLink}\\\``, 1],
   [`\`\`a \` ${demoLink}\`\``, 0],
   [`\`a\`\` ${demoLink}`, 1],
+  [`\`array[i\` then ${demoLink}`, 1],
+  [`\`example\n${demoLink}\``, 0],
+  [`~~~\r${demoLink}\r~~~`, 0],
 ])
   assert.equal(extractTelegramMedia(text).media.length, count, JSON.stringify(text));
 const fakeCredential = "999999999:FAKE_CREDENTIAL_FOR_REDACTION_ONLY";
@@ -551,6 +554,16 @@ try {
     sends.map((s) => s.method),
     ["sendPhoto", "sendRichMessage"],
   );
+  assert.ok(sends[1].input.rich_message.markdown.includes("Long sentence."));
+  // 117: attachment labels that grow when escaped still send the overflow as rich.
+  reset(`![${"*".repeat(15000)}](${ref("demo.png")})\n\n${"Long sentence. ".repeat(120)}`);
+  start();
+  await bridge.flush();
+  assert.deepEqual(
+    sends.map((s) => s.method),
+    ["sendPhoto", "sendRichMessage"],
+  );
+  assert.ok(sends[1].input.rich_message.markdown.length > 30000 && sends[1].input.rich_message.markdown.length <= 32768);
   assert.ok(sends[1].input.rich_message.markdown.includes("Long sentence."));
   // A link inside a fence whose first inner line merely starts with the fence characters is code, not an attachment.
   reset(`~~~sh\n~~~suffix\n![A](${ref("demo.png")})\n~~~`);
