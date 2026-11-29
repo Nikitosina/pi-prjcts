@@ -294,6 +294,9 @@ ${conflict ? `<div class="pb-conflict" role="alert"><span>Changed elsewhere sinc
       commit(() => saveBlocks(owner, modelOf(owner).revision, blocks), message, options);
     // One change at a time, each computed from the model the previous one left (a second Space must not reuse the old revision).
     let queue = Promise.resolve();
+    // Counts every edit, so a save settles only when nothing was typed after it was submitted, even a return to the saved text.
+    let edits = 0,
+      latest = null;
     const queued =
       (action) =>
       (...args) =>
@@ -305,7 +308,8 @@ ${conflict ? `<div class="pb-conflict" role="alert"><span>Changed elsewhere sinc
       const now = current();
       if (!now || conflict) return; // Load latest first, so a save never lands on text the owner has not seen
       const id = now.saved.key ?? now.saved.id,
-        owner = now.saved.target ?? target;
+        owner = now.saved.target ?? target,
+        submitted = edits;
       let ok;
       if (id === OBJECTIVE)
         ok = await commit(
@@ -337,8 +341,13 @@ ${conflict ? `<div class="pb-conflict" role="alert"><span>Changed elsewhere sinc
       }
       if (ok) {
         // Only the submitted draft goes: an edit made while the save ran is newer text.
-        const left = readDraft(owner, now.saved.id);
-        if (!left || (left.text === now.draft?.text && left.name === now.draft?.name)) writeDraft(owner, now.saved.id, null);
+        if (edits === submitted) writeDraft(owner, now.saved.id, null);
+        else if (latest?.slot[0] === owner && latest.slot[1] === now.saved.id) {
+          // The input handler drops a draft equal to the text then saved, so the latest edit is restored against what was saved now.
+          const saved = block(id);
+          if (saved && latest.text === saved.text && latest.name === saved.name) writeDraft(owner, now.saved.id, null);
+          else if (saved) writeDraft(owner, now.saved.id, { name: latest.name, text: latest.text, base: saved.text });
+        }
         draw();
       }
     });
@@ -447,11 +456,13 @@ ${conflict ? `<div class="pb-conflict" role="alert"><span>Changed elsewhere sinc
     // Typing keeps a draft per block; the row and Save follow without a redraw, so the caret stays put.
     body.addEventListener("input", (event) => {
       if (!event.target.closest(".pb-text, input.pb-title")) return;
+      edits++;
       const now = current();
       const text = body.querySelector(".pb-text").value,
         name = body.querySelector("input.pb-title")?.value ?? now.name;
       const same = selected !== "new" && text === now.saved.text && name === now.saved.name;
       // `base` is the saved text the draft started from: a newer saved text under it is a conflict, not a silent overwrite.
+      latest = { slot: slot(), name, text };
       writeDraft(...slot(), same ? null : { name, text, base: now.draft?.base ?? now.saved.text });
       body.querySelector("[data-live-tokens]").textContent = `${tokens(estimate(text))} tokens`;
       body.querySelector("#pb-save").disabled = same;

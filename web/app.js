@@ -440,18 +440,25 @@ on("leave-focus", () => {
   paintCrumbs();
 });
 
-const hostHint = (projectId, kind) => (remoteGroups() ? `${kind} · ${groupOf(hostOf(projectId))?.name ?? ""}` : kind);
+const hostHint = (group, kind) => (remoteGroups() ? `${kind} · ${group.name ?? ""}` : kind);
 setPaletteSource(() => [
   ...reviewEntries(),
-  ...state.projects.flatMap((item) => [
-    { id: `p:${item.id}`, label: item.name, hint: hostHint(item.id, "project"), run: () => void select(item.id, "main") },
-    {
-      id: `m:${item.id}`,
-      label: `${item.name} › Memory`,
-      hint: hostHint(item.id, "memory"),
-      run: () => void select(item.id, "main").then(() => emit("open", { kind: "memory" })),
-    },
-  ]),
+  ...groups
+    .filter((group) => group.client && online(group))
+    .flatMap((group) =>
+      group.projects.flatMap((item) => {
+        const open = () => select(item.id, "main", { host: group.client });
+        return [
+          { id: `p:${group.key}:${item.id}`, label: item.name, hint: hostHint(group, "project"), run: () => void open() },
+          {
+            id: `m:${group.key}:${item.id}`,
+            label: `${item.name} › Memory`,
+            hint: hostHint(group, "memory"),
+            run: () => void open().then(() => emit("open", { kind: "memory" })),
+          },
+        ];
+      }),
+    ),
   ...visibleChats().map((chat) => ({
     id: `c:${chat.id}`,
     label: `${project()?.name ?? ""} › ${chat.title}`,

@@ -359,13 +359,23 @@ try {
         await openProject("local");
         await expect("38 43 leaving the bookmark for a local chat", onHost("local"));
 
-        // 41: a menu request that another selection supersedes opens nothing
-        await press(`[data-host-menu="${ids.home}"]`);
-        await page.waitFor(`!!document.querySelector('.host-menu')`, "host menu");
+        // 41: a menu request that another selection supersedes opens nothing. The first selection is held until the second completed.
+        await openProject("home");
+        await expect("41 baseline: Home Mac is open", onHost("home"));
         await q(
-          `(() => { [...document.querySelectorAll('.host-menu button')].find((b) => b.textContent.startsWith('Settings')).click(); document.querySelector('[data-host-group="local"] [data-project="${localProject}"]').click(); })()`,
+          `(() => { window.__gate41 = new Promise((go) => (window.__release41 = go)); window.__held41 = false; const real = fetch; window.fetch = async (...args) => { if (!window.__held41 && args[0] === '/api') { window.__held41 = true; await window.__gate41; } return real(...args); }; })()`,
         );
-        await expect("41 a superseded Settings request opens nothing", `!document.querySelector('#settings').open && ${onHost("local")}`);
+        await press(`[data-host-menu="local"]`);
+        await page.waitFor(`!!document.querySelector('.host-menu')`, "host menu");
+        await q(`[...document.querySelectorAll('.host-menu button')].find((b) => b.textContent.startsWith('Settings')).click()`);
+        await page.waitFor(`window.__held41 === true`, "the first selection is held");
+        await openProject("work");
+        await expect("41 the second selection completed", onHost("work"));
+        await q(`window.__release41()`);
+        await new Promise((done) => setTimeout(done, 500)); // the released handler settles
+        await expect("41 a superseded Settings request opens nothing", `!document.querySelector('#settings').open && ${onHost("work")}`);
+        await openProject("local");
+        await expect("38 41 back on this machine", onHost("local"));
 
         await closeSettings();
         // 39: a draft typed while its save runs survives the save
@@ -388,6 +398,107 @@ try {
           `document.querySelector('#settings .pb-text').value.includes('second edit') && document.querySelector('#settings #pb-save').disabled === false`,
         );
         await q(`document.querySelector('#settings #pb-revert').click()`);
+        // 39: a return to the text a save started from is an edit too: the acknowledgement of the older text must not delete it
+        await type("#settings .pb-text", " third edit");
+        await q(
+          `(() => { window.__held = false; window.__gate = new Promise((go) => (window.__open = go)); window.__before = document.querySelector('#settings .pb-text').value.replace(' third edit', ''); })()`,
+        );
+        await press(`#settings #pb-save`);
+        await page.waitFor(`window.__held === true`, "the second save is held");
+        await q(
+          `(() => { const t = document.querySelector('#settings .pb-text'); t.value = window.__before; t.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+        );
+        await q(`window.__open()`);
+        await new Promise((done) => setTimeout(done, 600));
+        await expect(
+          "39 an edit back to the earlier text during a save is kept",
+          `document.querySelector('#settings .pb-text').value === window.__before && document.querySelector('#settings #pb-save').disabled === false`,
+        );
+        await q(`document.querySelector('#settings #pb-revert').click()`);
+        await closeSettings();
+
+        const switchTo = async (value) => {
+          await page.waitFor(`!!document.querySelector('#settings select.host-picker')`, "host picker");
+          await q(
+            `(() => { const p = document.querySelector('#settings select.host-picker'); p.value = ${JSON.stringify(value)}; p.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+          );
+        };
+        // 39: Appearance controls follow the host the page switched to, not the one it came from
+
+        await press(`[data-cmd="settings"]`);
+        await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
+        await page.waitFor(`!!document.querySelector('#settings [data-theme-option]')`, "Appearance section");
+        const themeOn = (key) =>
+          `document.querySelector('#settings [data-theme-option][aria-checked="true"]')?.dataset.themeOption === ${JSON.stringify(READING[NAMES[key]].theme)}`;
+        await expect("39 Appearance shows this machine's theme", themeOn("local"));
+        for (const key of ["work", "home", "local"]) {
+          // A host with no cached ui draws defaults first; the controls must then follow what its ui-get returns.
+          await q(
+            `Object.keys(localStorage).filter((name) => name.endsWith('pi-ui2-ui')).forEach((name) => localStorage.removeItem(name))`,
+          );
+          await switchTo(key === "local" ? "" : ids[key]);
+          await expect(`39 Appearance controls follow ${NAMES[key]}`, `${settingsOn(key)} && ${themeOn(key)}`);
+        }
+
+        // 41: a key captured for a hotkey after the host changed binds nothing, on either host
+        await q(`document.querySelector('#settings nav [data-section="hotkeys"]').click()`);
+        await page.waitFor(`!!document.querySelector('#settings [data-rebind]')`, "Hotkeys section");
+        await q(`document.querySelector('#settings [data-rebind]').click()`);
+        await switchTo(ids.home);
+        await expect("41 Hotkeys follows Home Mac", `${settingsOn("home")} && ${onHost("home")}`);
+        await page.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "F9", code: "F9", windowsVirtualKeyCode: 120 });
+        await page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "F9", code: "F9", windowsVirtualKeyCode: 120 });
+        await new Promise((done) => setTimeout(done, 600));
+        for (const [kit, name] of [
+          [home, "Home Mac"],
+          [local, "This machine"],
+        ])
+          followed.push({
+            label: `41 no key captured on the other host reaches ${name}`,
+            ok: !JSON.stringify((await kit.rpc({ action: "ui-get" })).ui.hotkeys ?? {}).includes("F9"),
+          });
+        await closeSettings();
+
+        // 38: a ui document from a host is data: a malformed text size is not markup and falls back to 100
+        await openProject("local");
+        await q(
+          `(() => { const real = fetch; window.fetch = async (...args) => { const response = await real(...args); if (args[0] !== '/api' || !String(args[1]?.body).includes('"ui-get"')) return response; const body = await response.json(); body.data.ui.chatTextPercent = '"><img id="pwn" src="x">'; return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } }); }; })()`,
+        );
+        await press(`[data-cmd="settings"]`);
+        await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
+        await switchTo(ids.work);
+        await switchTo("");
+        await expect(
+          "38 a malformed text size from the host is not markup",
+          `${settingsOn("local")} && !!document.querySelector('#chat-size-percent') && !document.querySelector('#pwn') && document.querySelector('#chat-size-percent').value === '100'`,
+        );
+        await closeSettings();
+
+        // 39: the palette opens the project of the host it lists, also when two hosts list one project id
+        const twin = crypto.randomUUID();
+        for (const [kit, name] of [
+          [home, "Home Mac"],
+          [work, "Work Mac"],
+        ])
+          await kit.rpc({
+            action: "create",
+            requestId: twin,
+            name: `Twin on ${name}`,
+            cwd: kit.workspace,
+            objective: "Same id on two hosts",
+            model: "fake/fake-model",
+          });
+        await page.waitFor(
+          `${groupText(ids.home)}.includes('Twin on Home Mac') && ${groupText(ids.work)}.includes('Twin on Work Mac')`,
+          "twins listed",
+        );
+        await openProject("local");
+        await viaPalette("Twin on Work Mac");
+        await expect(
+          "39 palette opens the twin of the host it lists",
+          `${onHost("work")} && document.querySelector('#crumbs').innerText.includes('Twin on Work Mac')`,
+        );
+        await openProject("local");
         await closeSettings();
         writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
         assert.deepEqual(

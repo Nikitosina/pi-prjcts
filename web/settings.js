@@ -2,7 +2,7 @@
 // Prompt, Tools) per profile; Automations as cards; Host sections. Every section reads and writes the host directly.
 import { addHostControl, hostSwitcher } from "./host-switcher.js";
 import { ago, clip, esc, oneLine, shortModel, size, tokens, usd } from "./format.js";
-import { bindings, captureNext, conflicts, display, paintHints, DEFAULTS } from "./hotkeys.js";
+import { bindings, cancelCapture, captureNext, conflicts, display, paintHints, DEFAULTS } from "./hotkeys.js";
 import { emit, inline, on, stale, state, toast } from "./state.js";
 
 // `host()` is the open chat's host (host sections); `project` sends project sections to the host of the selected project. Each host
@@ -140,6 +140,7 @@ export function mountSettings(host, project, ui, statusline, promptView, limits,
     paintHints(dialog);
     // A status said just before a repaint (a save redraws the section) stays visible in the new header.
     if (said && said.section === section && Date.now() - said.at < 3000) inline(dialog.querySelector(".settings-status"), said.text, said);
+    cancelCapture();
     const gen = ++paintGen,
       body = dialog.querySelector(".settings-body");
     const alive = () => gen === paintGen && dialog.open && body.isConnected;
@@ -1037,6 +1038,8 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     const value = /^\d{1,3}$/.test(text.trim()) ? Number(text.trim()) : NaN;
     return value >= CHAT_PERCENT.min && value <= CHAT_PERCENT.max ? value : null;
   };
+  // The stored value may come from a remote host, so it is validated and never written into markup.
+  const shownPercent = (ui) => (Number.isInteger(ui?.chatTextPercent) ? parseChatPercent(String(ui.chatTextPercent)) : null) ?? 100;
   /** One page for how the app looks: theme and font, motion, what transcripts show, and the status line. Each part keeps its own stored setting. */
   const APPEARANCE_PARTS = [
     { id: "theme", label: "Theme", render: theme },
@@ -1055,7 +1058,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     const current = state.ui?.theme ?? "claude",
       font = state.ui?.font ?? "jetbrains-mono",
       size = state.ui?.chatTextSize ?? "default";
-    body.innerHTML = `${line("Same in every browser; the Host agent can change it too.")}<div class="theme-grid" role="radiogroup" aria-label="Theme">${THEMES.map((item) => `<button type="button" role="radio" class="theme-card" data-theme-option="${item.id}" aria-checked="${item.id === current}"><span class="swatch sw-${item.id}" aria-hidden="true"><i></i><i></i><i></i></span><b>${item.label}</b><span class="muted small">${item.hint}</span></button>`).join("")}</div><div class="font-picker"><span class="label" id="font-label">Font</span><div class="font-options" role="radiogroup" aria-labelledby="font-label">${FONTS.map((item) => `<button type="button" role="radio" data-font-option="${item.id}" aria-checked="${item.id === font}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div></div><div class="font-picker"><span class="label" id="chat-size-label">Chat text size</span><div class="font-options chat-sizes" role="radiogroup" aria-labelledby="chat-size-label">${CHAT_SIZES.map((item) => `<button type="button" role="radio" data-chat-size-option="${item.id}" aria-checked="${item.id === size}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div><form class="chat-size-custom" id="chat-size-form" novalidate><label for="chat-size-percent">Custom size, %</label><input id="chat-size-percent" type="text" inputmode="numeric" autocomplete="off" value="${state.ui?.chatTextPercent ?? 100}" aria-describedby="chat-size-hint chat-size-status"><button type="submit">Apply</button></form><p class="muted small" id="chat-size-hint">Whole percent from ${CHAT_PERCENT.min} to ${CHAT_PERCENT.max}. Applies to message text only.</p><p class="small chat-size-status" id="chat-size-status" role="status" aria-live="polite"></p></div>`;
+    body.innerHTML = `${line("Same in every browser; the Host agent can change it too.")}<div class="theme-grid" role="radiogroup" aria-label="Theme">${THEMES.map((item) => `<button type="button" role="radio" class="theme-card" data-theme-option="${item.id}" aria-checked="${item.id === current}"><span class="swatch sw-${item.id}" aria-hidden="true"><i></i><i></i><i></i></span><b>${item.label}</b><span class="muted small">${item.hint}</span></button>`).join("")}</div><div class="font-picker"><span class="label" id="font-label">Font</span><div class="font-options" role="radiogroup" aria-labelledby="font-label">${FONTS.map((item) => `<button type="button" role="radio" data-font-option="${item.id}" aria-checked="${item.id === font}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div></div><div class="font-picker"><span class="label" id="chat-size-label">Chat text size</span><div class="font-options chat-sizes" role="radiogroup" aria-labelledby="chat-size-label">${CHAT_SIZES.map((item) => `<button type="button" role="radio" data-chat-size-option="${item.id}" aria-checked="${item.id === size}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div><form class="chat-size-custom" id="chat-size-form" novalidate><label for="chat-size-percent">Custom size, %</label><input id="chat-size-percent" type="text" inputmode="numeric" autocomplete="off" aria-describedby="chat-size-hint chat-size-status"><button type="submit">Apply</button></form><p class="muted small" id="chat-size-hint">Whole percent from ${CHAT_PERCENT.min} to ${CHAT_PERCENT.max}. Applies to message text only.</p><p class="small chat-size-status" id="chat-size-status" role="status" aria-live="polite"></p></div>`;
     const percentInput = body.querySelector("#chat-size-percent"),
       percentStatus = body.querySelector("#chat-size-status");
     const showPercent = (message, invalid) => {
@@ -1064,13 +1067,16 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       if (invalid) percentInput.setAttribute("aria-invalid", "true");
       else percentInput.removeAttribute("aria-invalid");
     };
+    // The default follows the shown value, so an untouched field is never counted as unsaved input.
+    const showValue = (ui) => (percentInput.defaultValue = percentInput.value = String(shownPercent(ui)));
+    showValue(state.ui);
     let submissions = 0;
     body.querySelector("#chat-size-form").addEventListener("submit", (event) => {
       event.preventDefault();
       submissions++;
       const percent = parseChatPercent(percentInput.value);
       if (percent === null) {
-        percentInput.value = String(state.ui?.chatTextPercent ?? 100);
+        showValue(state.ui);
         showPercent(`Enter a whole number from ${CHAT_PERCENT.min} to ${CHAT_PERCENT.max}. Nothing changed.`, true);
         return;
       }
@@ -1103,13 +1109,15 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     // The checkmark follows the applied setting, so a refused save or a change from the Host agent shows what chat really uses.
     const off = on("ui", (ui) => {
       if (!alive()) return off();
-      body
-        .querySelectorAll("[data-chat-size-option]")
-        .forEach((node) => node.setAttribute("aria-checked", String(node.dataset.chatSizeOption === ui.chatTextSize)));
-      if (document.activeElement !== percentInput) percentInput.value = String(ui.chatTextPercent);
+      const checked = (selector, key, value) =>
+        body.querySelectorAll(selector).forEach((node) => node.setAttribute("aria-checked", String(node.dataset[key] === value)));
+      checked("[data-theme-option]", "themeOption", ui.theme ?? "claude");
+      checked("[data-font-option]", "fontOption", ui.font ?? "jetbrains-mono");
+      checked("[data-chat-size-option]", "chatSizeOption", ui.chatTextSize ?? "default");
+      if (document.activeElement !== percentInput) showValue(ui);
     });
   }
-  function animations(body) {
+  function animations(body, alive) {
     const current = state.ui?.animations ?? "subtle",
       reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     body.innerHTML = `${line("Rows slide in, working agents shimmer, panels glide.", "Off removes all motion. Your system's reduced-motion setting always wins.")}<div class="seg big" role="radiogroup" aria-label="Animations">${["off", "subtle", "full"].map((level) => `<button type="button" role="radio" data-motion="${level}" aria-checked="${level === current}">${level}</button>`).join("")}</div>${reduced ? `<p class="muted small">Reduced motion is on in your system settings, so motion stays off.</p>` : ""}`;
@@ -1118,6 +1126,12 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       if (!pick) return;
       void setUi({ animations: pick.dataset.motion }).then((ok) => ok && say(`Animations: ${pick.dataset.motion}`));
       body.querySelectorAll("[data-motion]").forEach((node) => node.setAttribute("aria-checked", String(node === pick)));
+    });
+    const off = on("ui", (ui) => {
+      if (!alive()) return off();
+      body
+        .querySelectorAll("[data-motion]")
+        .forEach((node) => node.setAttribute("aria-checked", String(node.dataset.motion === (ui.animations ?? "subtle"))));
     });
   }
   /** Thinking and tool summaries in every transcript: chats, workers and the Host agent. Both change only what this page draws. */
@@ -1239,7 +1253,8 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       });
     });
   }
-  function hotkeys(body) {
+  function hotkeys(body, alive) {
+    const client = host();
     const draw = () => {
       const clash = conflicts();
       const rows = bindings().filter((item) => !/^chat-[2-9]$/.test(item.id));
@@ -1263,6 +1278,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       if (!edit) return;
       edit.textContent = "Press a key…";
       const pressed = await captureNext();
+      if (!alive() || host() !== client) return;
       if (pressed && pressed !== DEFAULTS[edit.dataset.rebind]) {
         if (await setUi({ hotkeys: { ...(state.ui?.hotkeys ?? {}), [edit.dataset.rebind]: pressed } })) say(`Bound to ${display(pressed)}`);
       } else if (pressed) {
