@@ -10,7 +10,7 @@ import type { ResourceLeases } from "./resource-leases.ts";
 import { missingLease } from "./verification-resources.ts";
 import { policyDenial, workerEnvironmentTools } from "./worker-environment-tools.ts";
 import type { HeadRead } from "./vcs.ts";
-import { CACHE_VARIABLE, type WorkspaceCaches } from "./workspace-cache.ts";
+import { type WorkspaceCaches } from "./workspace-cache.ts";
 
 /** One command run for a Job: its log lives under the Job's artifacts, and the run is tied to the commit it ran on. */
 export type ProofRun = {
@@ -95,10 +95,7 @@ export function proofTools(deps: ProofDeps) {
     if (!job) throw new Error("Only a Job's worker or its subagents can use this tool");
     return job as Job;
   }
-  const cacheEnv = async (cwd: string): Promise<Record<string, string>> => {
-    const cache = await deps.caches?.forCwd(cwd);
-    return cache ? { [CACHE_VARIABLE]: cache } : {};
-  };
+  const cacheEnv = async (cwd: string): Promise<Record<string, string>> => (await deps.caches?.envForCwd(cwd)) ?? {};
   const run = defineTool({
     name: "projects_verify_run",
     description:

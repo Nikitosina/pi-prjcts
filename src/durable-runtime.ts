@@ -860,6 +860,7 @@ export async function openDurableProject(input: {
       controlRoot: dir,
       root: () => rootReference,
       cacheRoot: () => readStorage().storage.cacheRoot,
+      extraNames: () => loadProject(project.id).workspaceCacheEnv ?? [],
     });
     // Main (root) and every chat conversation; worker threads are never coordinators.
     const coordinatorIds = new Set<number>();
@@ -898,7 +899,7 @@ export async function openDurableProject(input: {
         await api.commit((tx) => configure(tx, api.conversationId, { cwd: target.cwd }), callContext);
       return target;
     };
-    const execution = coordinatorExecutionTools({ controlRoot: dir, target: coordinatorTarget, cache: caches.forCwd });
+    const execution = coordinatorExecutionTools({ controlRoot: dir, target: coordinatorTarget, cacheEnv: caches.envForCwd });
     const bash = execution.tools.find((tool) => tool.name === "bash");
     if (!bash) throw new Error("Standard coordinator bash tool is unavailable");
     const shell = coordinatorShellTools(bash);
