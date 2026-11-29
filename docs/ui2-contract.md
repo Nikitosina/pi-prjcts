@@ -54,6 +54,8 @@ type UiSettings = {
 };
 ```
 
+The inbox takes every field except `toolSummaries` from the host serving the page (the local host, or the relay host of a page with no local host) and never from another host. It takes `toolSummaries` from the host of the open chat, and writes it there.
+
 ## Backend requests
 
 | action | input | result |

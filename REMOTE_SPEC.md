@@ -252,7 +252,7 @@ The local inbox (`web/` served by the local host on `127.0.0.1`) shows and contr
 3. Transport is the existing relay and its end-to-end protocol (`relay/bootstrap/wire.js`), with no protocol change.
 4. The browser page owns the tunnels. The local host serves the page and never proxies a remote host's traffic. When the local host is down, the PWA on the relay is the fallback.
 5. One sidebar, grouped by host: the local host first, then each remote host with its online state; an offline host collapses to one row. The Decision inbox is shared across hosts.
-6. Settings and the Host agent open for one selected host, chosen by a host switcher in their header.
+6. Settings, the Host agent and the status line run on the host of the open chat and follow it when a chat of another host opens (owner, 2026-11-29; it replaces a host chosen per page load). The host picker in their header and the group menu open that host's first project in place, and `?host=` names the open chat's remote host. Unsaved Settings input asks before a switch redraws it. Appearance (theme, font, text size, animations, hotkeys, panels, status line, showThinking) is the exception: it belongs to the local host and never follows the open chat; only `toolSummaries` follows it (owner, 2026-11-29). A page served only through a relay host has no other local host and uses that host's Appearance.
 7. Every action goes to exactly one host. Moving or copying projects or chats between hosts is not a goal.
 8. Each host sends its own Telegram notices. The multi-host inbox shows no browser notifications for remote hosts.
 9. A paired client gets every owner right on the remote host, as the PWA does. Pairing, renaming and revoking devices stay local to each host.
@@ -279,7 +279,7 @@ The local inbox (`web/` served by the local host on `127.0.0.1`) shows and contr
 
 - **Group header.** Small upper-case host name with a fold arrow, a state badge and a ⋯ menu. The local group is "This machine" and has no badge. The badge reads online, offline, needs update, revoked or not paired. A host that is not online shows only its header row. With no remote hosts there are no headers and the sidebar is as before.
 - **Decision inbox.** A "Needs you N" block above the groups, shown only while remote hosts exist. Each item shows its title, its project and a host chip. A question opens its chat on its own host with the answer field focused. An approval has Approve and Deny in the card and is decided on its own host only.
-- **Group menu.** New project on that host, Settings, Host agent and, for a remote host, Forget host. With remote hosts the top "New project" button is hidden, because it does not say which host it creates on; with none it stays as it was. The global top-bar switcher is removed; Settings and the Host agent keep a switcher in their own header.
+- **Group menu.** New project on that host, Settings, Host agent and, for a remote host, Forget host. With remote hosts the top "New project" button is hidden, because it does not say which host it creates on; with none it stays as it was. The global top-bar switcher is removed; Settings and the Host agent keep a host picker in their own header, which opens that host's first project (decision 6).
 
 ### Architecture
 

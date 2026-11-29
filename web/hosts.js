@@ -149,6 +149,9 @@ export function startHosts(entries) {
   return Promise.all(first);
 }
 
+/** The host of Settings, the Host agent and the status line: the open chat's host, this machine before a chat opens. */
+export const openHost = () => state.host ?? localHost;
+
 function routed(id) {
   return (typeof id === "string" && hostOf(id, state.host)) || state.host || localHost;
 }

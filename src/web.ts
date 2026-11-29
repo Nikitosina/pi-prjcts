@@ -359,6 +359,8 @@ export async function startWeb(
       status = 404;
       throw new Error("Unknown endpoint");
     } catch (error) {
+      // A stream that failed after its headers went out cannot carry an error body; writing one would crash the host.
+      if (response.headersSent) return void response.destroy();
       response
         .writeHead(status, { ...headers, "content-type": "application/json", ...(status === 413 ? { connection: "close" } : {}) })
         .end(JSON.stringify({ ok: false, error: errorText(error), ...(error instanceof Refused ? { refused: true } : {}) }));

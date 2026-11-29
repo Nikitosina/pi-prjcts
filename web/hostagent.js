@@ -1,12 +1,13 @@
 // Host agent drawer: the owner's agent over the whole host (docs/ui2-contract.md "Host agent requests"), with pending approvals
 // as Approve / Deny cards and its own model, thinking and tools. Follows `ui_focus` frames from the host change feed (routed in
-// by app.js through onHostTopic). When the host could not open its Host agent, the drawer shows the host's reason.
+// by app.js through onHostTopic). When the host could not open its Host agent, the drawer shows the host's reason. `host()` is the open
+// chat's host: a switch drops the previous host's transcript, stream, settings and approvals, and shows the new host's composer draft.
 import { uuid } from "./api.js";
 import { clip, esc, markdown, oneLine, shortModel } from "./format.js";
 import { emit, fail, inline, on, state, toast } from "./state.js";
 import { draftRevision, hostAgentDraftKey, joinDraft, loadDraft, restoreDraft, settleDraft, typeDraft } from "./drafts.js";
 
-export function mountHostagent(client, chat, media) {
+export function mountHostagent(host, chat, media) {
   const { forgetReveals, mergeGroups, morph, showThinking, thinkingHtml, transcriptClick, transcriptFocus, transcriptHtml } = chat;
   const { hydrateMedia } = media;
 
@@ -51,6 +52,7 @@ export function mountHostagent(client, chat, media) {
     if (opening) forgetReveals(HOST_SCOPE, body);
     if (next) {
       void loadHostAgent();
+      if (!settingsBox.hidden) void loadModels();
       if (at === "approvals") setTimeout(() => approvalsBox.querySelector("button")?.focus(), 60);
       else setTimeout(() => input.focus(), 30);
     } else {
@@ -82,12 +84,42 @@ export function mountHostagent(client, chat, media) {
 
   on("chat-display", () => isOpen() && void loadHostAgent());
 
+  on("host", () => {
+    loads++;
+    live?.stop();
+    live = null;
+    frame = null;
+    items = [];
+    groups = null;
+    before = null;
+    settings = null;
+    models = null;
+    tierList = [];
+    approvals = [];
+    error = "";
+    available = null;
+    delete drawer.dataset.available;
+    paintApprovals();
+    paintModel();
+    // Drawn closed too: reopening before the new host answers must not show the previous host's transcript.
+    forgetReveals(HOST_SCOPE, body);
+    paint();
+    if (!isOpen()) {
+      settingsBox.innerHTML = "";
+      return void loadApprovals();
+    }
+    if (!settingsBox.hidden) paintSettings();
+    void loadHostAgent();
+    if (!settingsBox.hidden) void loadModels();
+  });
+
   async function loadHostAgent() {
-    const load = ++loads;
+    const load = ++loads,
+      target = host();
     let problem = "";
     const [history, next] = await Promise.all([
-      client.call("host-agent-history").catch((reason) => ((problem = reason.message), null)),
-      client.call("host-agent-settings").catch(() => null),
+      target.call("host-agent-history").catch((reason) => ((problem = reason.message), null)),
+      target.call("host-agent-settings").catch(() => null),
       loadApprovals(),
     ]);
     if (load !== loads) return;
@@ -111,7 +143,7 @@ export function mountHostagent(client, chat, media) {
     before = history.before;
     paint();
     if (isOpen() && !live)
-      live = client.stream("/live?project=host", (value) => {
+      live = target.stream("/live?project=host", (value) => {
         const previous = frame;
         frame = value;
         // Committed entries arrive through the change feed; the live frame only paints the turn in flight.
@@ -212,7 +244,7 @@ export function mountHostagent(client, chat, media) {
   body.addEventListener("click", async (event) => {
     if (event.target.closest("[data-ha-earlier]")) {
       const load = loads;
-      const page = await client.call("host-agent-history", { before }).catch(fail);
+      const page = await host().call("host-agent-history", { before }).catch(fail);
       if (load !== loads || !page) return;
       items = [...page.items, ...items];
       groups = mergeGroups(page.toolGroups, groups);
@@ -230,8 +262,9 @@ export function mountHostagent(client, chat, media) {
   // ---------------------------------------------------------------------------------------------------------------- approvals
 
   async function loadApprovals() {
-    const result = await client.call("approvals-list").catch(() => null);
-    if (!Array.isArray(result?.approvals)) return null;
+    const target = host();
+    const result = await target.call("approvals-list").catch(() => null);
+    if (!Array.isArray(result?.approvals) || target !== host()) return null;
     approvals = result.approvals;
     paintApprovals();
     emit("approvals", approvals);
@@ -263,7 +296,7 @@ export function mountHostagent(client, chat, media) {
     buttons.forEach((node) => (node.disabled = true));
     card.dataset.deciding = button.dataset.decide;
     try {
-      const { approval } = await client.call("approval-decide", { id: card.dataset.approval, decision: button.dataset.decide });
+      const { approval } = await host().call("approval-decide", { id: card.dataset.approval, decision: button.dataset.decide });
       // The Host agent's own outcome row lands in this drawer; a coordinator's lands in its chat, so say it here.
       if (approval.requestedBy.kind === "coordinator")
         toast(
@@ -300,8 +333,9 @@ export function mountHostagent(client, chat, media) {
     tierList = [];
   async function loadModels() {
     if (models) return;
-    const data = await client.call("tiers-get").catch(() => null);
-    if (!data) return;
+    const target = host();
+    const data = await target.call("tiers-get").catch(() => null);
+    if (!data || target !== host()) return;
     tierList = data.tiers;
     models = data.catalog.filter((item) => item.available);
     if (!settingsBox.hidden) paintSettings();
@@ -310,9 +344,11 @@ export function mountHostagent(client, chat, media) {
   function onTiersChanged() {
     models = null;
     if (!settingsBox.hidden) void loadModels();
-    void client
+    const target = host();
+    void target
       .call("host-agent-settings")
       .then((next) => {
+        if (target !== host()) return;
         settings = next;
         paintModel();
         if (!settingsBox.hidden) paintSettings();
@@ -355,21 +391,24 @@ export function mountHostagent(client, chat, media) {
   let settingsWrites = Promise.resolve();
   /** Keep rapid tier/model/tool changes on the revision returned by the preceding write. */
   function saveSettings(patch, label) {
-    const done = settingsWrites.then(() => writeSettings(patch, label));
+    const target = host();
+    const done = settingsWrites.then(() => writeSettings(target, patch, label));
     settingsWrites = done.catch(() => {});
     return done;
   }
-  async function writeSettings(patch, label) {
-    if (!settings) return;
+  async function writeSettings(target, patch, label) {
+    if (!settings || target !== host()) return;
     let problem = null;
     try {
-      const next = await client.call("host-agent-settings", { revision: settings.revision, patch });
+      const next = await target.call("host-agent-settings", { revision: settings.revision, patch });
+      if (target !== host()) return;
       settings = next;
       error = "";
     } catch (reason) {
       problem = reason;
       // A stale revision or a refused model: show what the host has now.
-      const fresh = await client.call("host-agent-settings").catch(() => null);
+      const fresh = await target.call("host-agent-settings").catch(() => null);
+      if (target !== host()) return;
       if (fresh) settings = fresh;
     }
     paintModel();
@@ -403,17 +442,26 @@ export function mountHostagent(client, chat, media) {
   // ---------------------------------------------------------------------------------------------------------------- composer
 
   // One draft per host, stored on this tab's own input only; a successful send removes it if it still holds exactly the sent text.
-  const draftKey = hostAgentDraftKey(client.storagePrefix);
+  // A host switch shows the new host's draft; the previous host keeps its own, and a send in flight there goes on.
+  let draftKey = null;
+  const sending = new Map(); // draft key → the text its send took, until that send settles
+  const paintSending = () => (sending.has(draftKey) ? (form.dataset.sending = "1") : delete form.dataset.sending);
   function grow() {
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
   }
-  const stored = loadDraft(draftKey);
-  if (stored) {
-    input.value = stored.text;
-    input.setSelectionRange(stored.caret, stored.caret);
+  function showDraft() {
+    draftKey = hostAgentDraftKey(host().storagePrefix);
+    const stored = loadDraft(draftKey);
+    // The stored copy of a text still being sent stays out of the box, as it did when it was sent.
+    const shown = stored && stored.text !== sending.get(draftKey) ? stored : null;
+    input.value = shown?.text ?? "";
+    if (shown) input.setSelectionRange(shown.caret, shown.caret);
+    paintSending();
     requestAnimationFrame(grow);
   }
+  showDraft();
+  on("host", showDraft);
   input.addEventListener("input", () => {
     typeDraft(draftKey, input.value, input.selectionStart);
     grow();
@@ -427,20 +475,33 @@ export function mountHostagent(client, chat, media) {
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const raw = input.value,
-      text = raw.trim();
-    if (!text || !available || form.dataset.sending === "1") return;
-    form.dataset.sending = "1";
+      text = raw.trim(),
+      key = draftKey,
+      target = host();
+    if (!text || !available || sending.has(key)) return;
+    sending.set(key, raw);
+    paintSending();
     input.value = "";
     grow();
-    const rev = await draftRevision(draftKey, raw);
+    const rev = await draftRevision(key, raw);
+    const settled = () => {
+      sending.delete(key);
+      paintSending();
+    };
     try {
-      await client.call("host-agent-send", { requestId: uuid(), text });
+      await target.call("host-agent-send", { requestId: uuid(), text });
     } catch (reason) {
+      // The page moved to another host meanwhile: the refused text goes back to its own host's draft.
+      if (key !== draftKey) {
+        await restoreDraft(key, raw, rev, raw);
+        settled();
+        return fail(reason);
+      }
       // The Host agent has no bubble to keep a refused text: it joins what the composer and the stored draft hold now, replacing neither.
       input.value = joinDraft(input.value, raw);
       grow();
-      await restoreDraft(draftKey, raw, rev, input.value);
-      delete form.dataset.sending;
+      await restoreDraft(key, raw, rev, input.value);
+      settled();
       // "has no model" / "not in the model catalog": say it where the owner is looking and open the model picker.
       if (/model/i.test(reason.message ?? "")) {
         error = reason.message;
@@ -450,17 +511,17 @@ export function mountHostagent(client, chat, media) {
       return;
     }
     try {
-      await settleDraft(draftKey, rev, raw);
+      await settleDraft(key, rev, raw);
       error = "";
       await loadHostAgent();
     } catch (reason) {
       fail(reason);
     } finally {
-      delete form.dataset.sending;
+      settled();
     }
   });
   async function resetHostAgent() {
-    const result = await client.call("host-agent-reset").catch(fail);
+    const result = await host().call("host-agent-reset").catch(fail);
     if (result) {
       toast("New Host agent session. History kept.");
       void loadHostAgent();
@@ -468,7 +529,7 @@ export function mountHostagent(client, chat, media) {
   }
   async function stopHostAgent() {
     if (!frame?.running) return false;
-    await client.call("host-agent-stop").catch(fail);
+    await host().call("host-agent-stop").catch(fail);
     return true;
   }
 

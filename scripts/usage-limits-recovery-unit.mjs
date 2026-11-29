@@ -4,7 +4,7 @@
 // Refresh is manual only (scripts/limits-manual-failures.md M1-M6): reads never fetch, and only the refresh button recovers.
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -73,12 +73,20 @@ const setDisk = (access, expires = Date.now() + 3600_000) =>
 const begin = () => {
   resetLimitsForTest();
   limits.setLimitsTokenResolver?.(null);
+  limits.setClaudeCodeCredentialReader?.(() => Promise.resolve(undefined));
   hits.length = 0;
   mode = "ok";
   accepted = "fresh";
   retryAfter = "1200";
 };
 const clock = () => Date.now();
+const codeCredential = (accessToken, expiresAt = Date.now() + 3600_000) =>
+  JSON.stringify({ claudeAiOauth: { accessToken, refreshToken: "never-used", expiresAt } });
+let codeReads = 0;
+const useClaudeCode = (raw) => {
+  codeReads = 0;
+  limits.setClaudeCodeCredentialReader?.(async () => (codeReads++, raw));
+};
 // Refreshes are the owner's clicks; each one comes after the 15 s per-provider cooldown unless a check says otherwise.
 const HOUR = 3600_000,
   GAP = MANUAL_COOLDOWN_MS + 1000;
@@ -315,6 +323,92 @@ try {
   Date.now = realNow;
   onElizaResponse = () => {};
 }
+
+// 9. Claude falls back to the Claude Code CLI sign-in, read-only (C1-C6). Credentials here are injected; the real keychain and ~/.claude are never read.
+delete process.env.ELIZA_TOKEN;
+begin();
+limits.setClaudeCodeCredentialReader?.(null);
+const codeFile = join(dir, "claude-code-credentials.json");
+process.env.PI_PROJECTS_CLAUDE_CODE_CREDENTIALS = codeFile;
+process.env.PI_PROJECTS_CLAUDE_CODE_KEYCHAIN = "off";
+writeFileSync(codeFile, codeCredential("cc-file"));
+accepted = "cc-file";
+rmSync(join(agent, "auth.json"), { force: true });
+item = await claude(clock(), true);
+assert.equal(item.samples.length, 2, "the credentials file is read when no reader is injected");
+rmSync(codeFile);
+limits.resetLimitsForTest();
+item = await claude(clock() + GAP, true);
+assert.match(item.reason, /No Claude sign-in found/, "C5: with neither login, Pi's reason stands");
+assert.equal(item.status, "unavailable");
+
+begin();
+accepted = "cc-token";
+useClaudeCode(codeCredential("cc-token"));
+rmSync(join(agent, "auth.json"), { force: true });
+item = await claude(clock(), true);
+assert.equal(item.samples.length, 2, "C1: Pi login absent, Claude Code token reads the usage endpoint");
+assert.deepEqual(hits, ["Bearer cc-token"]);
+assert.equal(item.reason, null);
+assert.doesNotMatch(JSON.stringify(item), /cc-token|never-used/, "C3: no token in the snapshot");
+
+begin();
+setDisk("pi-dead");
+accepted = "cc-token";
+useClaudeCode(codeCredential("cc-token"));
+item = await claude(clock(), true);
+assert.equal(item.samples.length, 2, "C1: Pi login rejected by the endpoint");
+assert.deepEqual(hits, ["Bearer pi-dead", "Bearer cc-token"]);
+
+begin();
+setDisk("pi-dead");
+accepted = "cc-token";
+useClaudeCode(codeCredential("cc-token"));
+limits.setLimitsTokenResolver(async (id) => {
+  if (id === "anthropic") throw new Error("400 invalid_grant Refresh token expired");
+});
+item = await claude(clock(), true);
+assert.equal(item.samples.length, 2, "C1: Pi renewal rejected");
+assert.deepEqual(hits, ["Bearer cc-token"]);
+item = await claude(clock() + GAP, true);
+assert.equal(codeReads, 2, "C3: the Claude Code credential is read again on every attempt");
+
+begin();
+setDisk("fresh");
+accepted = "cc-token";
+useClaudeCode(codeCredential("cc-token"));
+mode = "503";
+item = await claude(clock(), true);
+assert.match(item.reason, /having trouble \(HTTP 503\)$/, "C2: a transient failure keeps its reason");
+assert.equal(codeReads, 0, "C2: and does not touch Claude Code");
+
+begin();
+setDisk("pi-dead");
+accepted = "cc-token";
+useClaudeCode(codeCredential("cc-token", Date.now() - 1000));
+item = await claude(clock(), true);
+assert.match(item.reason, /Claude Code sign-in expired; it renews the next time Claude Code runs/, "C4");
+assert.equal(item.status, "unavailable", "C4: signed-out semantics");
+assert.deepEqual(hits, ["Bearer pi-dead"], "C4: an expired Claude Code token is never sent");
+
+begin();
+setDisk("pi-dead");
+accepted = "other";
+useClaudeCode(codeCredential("cc-token"));
+item = await claude(clock(), true);
+assert.match(
+  item.reason,
+  /rejected the sign-in \(HTTP 401\)\. Sign in again with Claude Code/,
+  "a Claude Code token the endpoint rejects reads as signed out",
+);
+assert.equal(item.status, "unavailable");
+
+begin();
+setDisk("pi-dead");
+useClaudeCode("not json");
+item = await claude(clock(), true);
+assert.match(item.reason, /rejected the sign-in/, "C5: an unreadable Claude Code credential leaves Pi's reason");
+limits.setClaudeCodeCredentialReader?.(null);
 
 delete process.env.ELIZA_TOKEN;
 server.close();

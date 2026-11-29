@@ -2,11 +2,12 @@
 // Prompt, Tools) per profile; Automations as cards; Host sections. Every section reads and writes the host directly.
 import { addHostControl, hostSwitcher } from "./host-switcher.js";
 import { ago, clip, esc, oneLine, shortModel, size, tokens, usd } from "./format.js";
-import { bindings, captureNext, conflicts, display, paintHints, DEFAULTS } from "./hotkeys.js";
+import { bindings, cancelCapture, captureNext, conflicts, display, paintHints, DEFAULTS } from "./hotkeys.js";
 import { emit, inline, on, stale, state, toast } from "./state.js";
 
-// `client` is the host chosen in the header (host sections); `project` sends project sections to the host of the selected project.
-export function mountSettings(client, project, ui, statusline, promptView, limits, pluginView) {
+// `host()` is the open chat's host (host sections); `project` sends project sections to the host of the selected project. Each host
+// section binds the host it was drawn for; a host switch redraws Settings.
+export function mountSettings(host, project, ui, statusline, promptView, limits, pluginView) {
   const { setUi } = ui;
   const { STATUS_ITEMS } = statusline;
   const { promptSection } = promptView;
@@ -46,6 +47,7 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     paintGen = 0,
     prompts = null, // the open Prompt section: back() for Esc, refresh() for writes from elsewhere
     back = null, // another open section's own Esc step (an inline edit); true when it stepped back
+    unsaved = null, // the open section's own check for edits not saved yet (Model tiers), beside its typed fields
     unmount = null; // the open Plugins section's plugin sections, unmounted before a repaint and when Settings closes
 
   const settingsOpen = () => dialog.open;
@@ -71,6 +73,18 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     dialog.querySelector(`nav [data-section="${id}"]`)?.focus();
     return true;
   }
+  const TYPED = new Set(["text", "password", "number", "email", "url", "tel", "textarea"]);
+  /** Input the owner typed or edited in the open section and has not saved. The Prompt editor keeps its drafts itself (prompts.js). */
+  function hasUnsaved() {
+    if (unsaved?.()) return true;
+    if (section === "prompt") return false;
+    return [...dialog.querySelectorAll(".settings-body input, .settings-body textarea")].some(
+      (field) => TYPED.has(field.type) && !field.disabled && field.value !== field.defaultValue,
+    );
+  }
+  /** A selection redraws open Settings, on another host too: unsaved input asks first. False keeps the open chat and the input. */
+  const mayRedrawSettings = () =>
+    !dialog.open || !hasUnsaved() || confirm("Settings has changes that are not saved. Discard them and switch?");
   on("select", () => dialog.open && paint());
   dialog.addEventListener("cancel", (event) => event.preventDefault()); // Esc goes through the hotkey registry (leave-focus)
   // The close event is queued: a dialog reopened since then keeps the section it just painted.
@@ -102,6 +116,7 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     if (profile === "host" && section !== "prompt") profile = "coordinator";
     prompts = null;
     back = null;
+    unsaved = null;
     leaveSection();
     const scope = current.profile && profile === "host" ? "host" : current.scope;
     const tabs = section === "prompt" ? [...PROFILES, { id: "host", label: "Host agent" }] : PROFILES;
@@ -121,10 +136,11 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     dialog.innerHTML = `<div class="settings-shell"><nav aria-label="Settings sections">${nav}<p class="nav-foot muted small"><kbd>Esc</kbd> close · letters jump</p></nav><section class="settings-main"><header class="settings-head"><h1>${esc(current.label)}</h1>${scope === "project" ? `<span class="scope project">Project · ${esc(clip(projectName, 30))}</span>` : `<span class="scope host">Host</span>`}<span class="settings-status inline-status" role="status" aria-live="polite"></span><span class="grow"></span><button type="button" class="icon-btn" data-cmd="settings" aria-label="Close settings">✕</button></header>${current.profile ? `<div class="profiles" role="tablist" aria-label="Profile">${tabs.map((item) => `<button type="button" role="tab" data-profile="${item.id}" aria-selected="${item.id === profile}">${item.label}</button>`).join("")}</div>` : ""}<div class="settings-body"><p class="loading-line">Loading…</p></div></section></div>`;
     const switcher = document.createElement("span");
     dialog.querySelector(".settings-head h1").after(switcher);
-    void hostSwitcher(switcher, client, "settings").catch(sayFail);
+    void hostSwitcher(switcher, "settings").catch(sayFail);
     paintHints(dialog);
     // A status said just before a repaint (a save redraws the section) stays visible in the new header.
     if (said && said.section === section && Date.now() - said.at < 3000) inline(dialog.querySelector(".settings-status"), said.text, said);
+    cancelCapture();
     const gen = ++paintGen,
       body = dialog.querySelector(".settings-body");
     const alive = () => gen === paintGen && dialog.open && body.isConnected;
@@ -586,6 +602,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   on("connection", (up) => {
     if (!up) hostCatalog = null;
   });
+  on("host", () => (hostCatalog = null));
   on("plugins-changed", () => void pluginsRefresh?.().catch(() => {}));
 
   /** Every plugin the host loaded, and the settings sections plugins provide for this project (web/plugins.js). */
@@ -868,12 +885,14 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   // ---------------------------------------------------------------------------------------------------------------- Host
 
   async function tiersSection(body, alive) {
+    const client = host();
     const data = await client.call("tiers-get");
     if (!alive()) return;
     const catalog = new Map(data.catalog.map((item) => [item.ref, item]));
     let tiers = structuredClone(data.tiers),
       search = { t: -1, q: "" };
     const dirty = () => JSON.stringify(tiers) !== JSON.stringify(data.tiers);
+    unsaved = dirty;
     const price = (item) =>
       `${tokens(item.contextWindow)}${Number.isFinite(item.inputCost) ? ` · ${usd(item.inputCost)}/${usd(item.outputCost)} per M` : ""}`;
     const matches = (tier) => {
@@ -1037,7 +1056,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     const current = state.ui?.theme ?? "claude",
       font = state.ui?.font ?? "jetbrains-mono",
       size = state.ui?.chatTextSize ?? "default";
-    body.innerHTML = `${line("Same in every browser; the Host agent can change it too.")}<div class="theme-grid" role="radiogroup" aria-label="Theme">${THEMES.map((item) => `<button type="button" role="radio" class="theme-card" data-theme-option="${item.id}" aria-checked="${item.id === current}"><span class="swatch sw-${item.id}" aria-hidden="true"><i></i><i></i><i></i></span><b>${item.label}</b><span class="muted small">${item.hint}</span></button>`).join("")}</div><div class="font-picker"><span class="label" id="font-label">Font</span><div class="font-options" role="radiogroup" aria-labelledby="font-label">${FONTS.map((item) => `<button type="button" role="radio" data-font-option="${item.id}" aria-checked="${item.id === font}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div></div><div class="font-picker"><span class="label" id="chat-size-label">Chat text size</span><div class="font-options chat-sizes" role="radiogroup" aria-labelledby="chat-size-label">${CHAT_SIZES.map((item) => `<button type="button" role="radio" data-chat-size-option="${item.id}" aria-checked="${item.id === size}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div><form class="chat-size-custom" id="chat-size-form" novalidate><label for="chat-size-percent">Custom size, %</label><input id="chat-size-percent" type="text" inputmode="numeric" autocomplete="off" value="${state.ui?.chatTextPercent ?? 100}" aria-describedby="chat-size-hint chat-size-status"><button type="submit">Apply</button></form><p class="muted small" id="chat-size-hint">Whole percent from ${CHAT_PERCENT.min} to ${CHAT_PERCENT.max}. Applies to message text only.</p><p class="small chat-size-status" id="chat-size-status" role="status" aria-live="polite"></p></div>`;
+    body.innerHTML = `${line("Same in every browser of this machine, whichever host is open; this machine's Host agent can change it too.")}<div class="theme-grid" role="radiogroup" aria-label="Theme">${THEMES.map((item) => `<button type="button" role="radio" class="theme-card" data-theme-option="${item.id}" aria-checked="${item.id === current}"><span class="swatch sw-${item.id}" aria-hidden="true"><i></i><i></i><i></i></span><b>${item.label}</b><span class="muted small">${item.hint}</span></button>`).join("")}</div><div class="font-picker"><span class="label" id="font-label">Font</span><div class="font-options" role="radiogroup" aria-labelledby="font-label">${FONTS.map((item) => `<button type="button" role="radio" data-font-option="${item.id}" aria-checked="${item.id === font}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div></div><div class="font-picker"><span class="label" id="chat-size-label">Chat text size</span><div class="font-options chat-sizes" role="radiogroup" aria-labelledby="chat-size-label">${CHAT_SIZES.map((item) => `<button type="button" role="radio" data-chat-size-option="${item.id}" aria-checked="${item.id === size}"><span>${item.label}</span><span class="muted small">${item.hint}</span></button>`).join("")}</div><form class="chat-size-custom" id="chat-size-form" novalidate><label for="chat-size-percent">Custom size, %</label><input id="chat-size-percent" type="text" inputmode="numeric" autocomplete="off" aria-describedby="chat-size-hint chat-size-status"><button type="submit">Apply</button></form><p class="muted small" id="chat-size-hint">Whole percent from ${CHAT_PERCENT.min} to ${CHAT_PERCENT.max}. Applies to message text only.</p><p class="small chat-size-status" id="chat-size-status" role="status" aria-live="polite"></p></div>`;
     const percentInput = body.querySelector("#chat-size-percent"),
       percentStatus = body.querySelector("#chat-size-status");
     const showPercent = (message, invalid) => {
@@ -1046,13 +1065,16 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       if (invalid) percentInput.setAttribute("aria-invalid", "true");
       else percentInput.removeAttribute("aria-invalid");
     };
+    // The default follows the shown value, so an untouched field is never counted as unsaved input.
+    const showValue = (ui) => (percentInput.defaultValue = percentInput.value = String(ui?.chatTextPercent ?? 100));
+    showValue(state.ui);
     let submissions = 0;
     body.querySelector("#chat-size-form").addEventListener("submit", (event) => {
       event.preventDefault();
       submissions++;
       const percent = parseChatPercent(percentInput.value);
       if (percent === null) {
-        percentInput.value = String(state.ui?.chatTextPercent ?? 100);
+        showValue(state.ui);
         showPercent(`Enter a whole number from ${CHAT_PERCENT.min} to ${CHAT_PERCENT.max}. Nothing changed.`, true);
         return;
       }
@@ -1085,13 +1107,15 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     // The checkmark follows the applied setting, so a refused save or a change from the Host agent shows what chat really uses.
     const off = on("ui", (ui) => {
       if (!alive()) return off();
-      body
-        .querySelectorAll("[data-chat-size-option]")
-        .forEach((node) => node.setAttribute("aria-checked", String(node.dataset.chatSizeOption === ui.chatTextSize)));
-      if (document.activeElement !== percentInput) percentInput.value = String(ui.chatTextPercent);
+      const checked = (selector, key, value) =>
+        body.querySelectorAll(selector).forEach((node) => node.setAttribute("aria-checked", String(node.dataset[key] === value)));
+      checked("[data-theme-option]", "themeOption", ui.theme ?? "claude");
+      checked("[data-font-option]", "fontOption", ui.font ?? "jetbrains-mono");
+      checked("[data-chat-size-option]", "chatSizeOption", ui.chatTextSize ?? "default");
+      if (document.activeElement !== percentInput) showValue(ui);
     });
   }
-  function animations(body) {
+  function animations(body, alive) {
     const current = state.ui?.animations ?? "subtle",
       reduced = matchMedia("(prefers-reduced-motion: reduce)").matches;
     body.innerHTML = `${line("Rows slide in, working agents shimmer, panels glide.", "Off removes all motion. Your system's reduced-motion setting always wins.")}<div class="seg big" role="radiogroup" aria-label="Animations">${["off", "subtle", "full"].map((level) => `<button type="button" role="radio" data-motion="${level}" aria-checked="${level === current}">${level}</button>`).join("")}</div>${reduced ? `<p class="muted small">Reduced motion is on in your system settings, so motion stays off.</p>` : ""}`;
@@ -1101,9 +1125,16 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       void setUi({ animations: pick.dataset.motion }).then((ok) => ok && say(`Animations: ${pick.dataset.motion}`));
       body.querySelectorAll("[data-motion]").forEach((node) => node.setAttribute("aria-checked", String(node === pick)));
     });
+    const off = on("ui", (ui) => {
+      if (!alive()) return off();
+      body
+        .querySelectorAll("[data-motion]")
+        .forEach((node) => node.setAttribute("aria-checked", String(node.dataset.motion === (ui.animations ?? "subtle"))));
+    });
   }
   /** Thinking and tool summaries in every transcript: chats, workers and the Host agent. Both change only what this page draws. */
   async function chatDisplay(body, alive) {
+    const client = host();
     const [tiers, usage] = await Promise.all([client.call("tiers-get"), client.call("tool-summaries-usage").catch(() => null)]);
     if (!alive()) return;
     const draw = () => {
@@ -1125,9 +1156,21 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       const spent = usage
         ? `${usage.summaries} summaries, ${usage.requests} requests, ${usd(usage.usage.cost.total)}${usage.interrupted ? `; ${usage.interrupted} cut off by a restart, their cost is unknown` : ""}.`
         : "";
-      body.innerHTML = `${line("How transcripts look in every project, worker and the Host agent.", "Only this display changes: the agents and their context stay the same.")}<div class="field-row"><label class="switch"><input type="checkbox" id="show-thinking" ${showThinking ? "checked" : ""}/> Show thinking</label></div><div class="field-row"><label class="switch"><input type="checkbox" id="tool-summaries" ${toolSummaries.enabled ? "checked" : ""}/> Summarize tool calls</label></div><div class="field-row ts-model-row"><label for="summary-model" class="label">Summary model</label><select id="summary-model"><option value="" ${toolSummaries.model ? "" : "selected"} disabled>Choose a model</option>${options}</select></div>${problem ? `<p class="error-line small">${esc(problem)}</p>` : ""}<p class="muted small ts-data-note">Each finished step's calls get one or two sentences. The host sends their names, arguments and results to the summary model, each cut to a few hundred characters; images and files are never sent. Calls made while this is off are never summarized. Summaries are stored apart from the chat and never reach the agents.</p>${spent ? `<p class="muted small">Used so far: ${esc(spent)}</p>` : ""}`;
+      body.innerHTML = `${line("How transcripts look in every project, worker and the Host agent.", "Thinking is shown the same on every host. Tool summaries are written by the open chat's host and kept there. Only this display changes: the agents and their context stay the same.")}<div class="field-row"><label class="switch"><input type="checkbox" id="show-thinking" ${showThinking ? "checked" : ""}/> Show thinking</label></div><div class="field-row"><label class="switch"><input type="checkbox" id="tool-summaries" ${toolSummaries.enabled ? "checked" : ""}/> Summarize tool calls</label></div><div class="field-row ts-model-row"><label for="summary-model" class="label">Summary model</label><select id="summary-model"><option value="" ${toolSummaries.model ? "" : "selected"} disabled>Choose a model</option>${options}</select></div>${problem ? `<p class="error-line small">${esc(problem)}</p>` : ""}<p class="muted small ts-data-note">Each finished step's calls get one or two sentences. The host sends their names, arguments and results to the summary model, each cut to a few hundred characters; images and files are never sent. Calls made while this is off are never summarized. Summaries are stored apart from the chat and never reach the agents.</p>${spent ? `<p class="muted small">Used so far: ${esc(spent)}</p>` : ""}`;
     };
     draw();
+    const off = on("ui", () => {
+      if (!alive()) return off();
+      const { showThinking, toolSummaries } = state.ui,
+        thinking = body.querySelector("#show-thinking"),
+        summaries = body.querySelector("#tool-summaries"),
+        model = body.querySelector("#summary-model");
+      if (!thinking || !summaries || !model) return;
+      const focused = document.activeElement;
+      if (thinking !== focused) thinking.checked = showThinking;
+      if (summaries !== focused) summaries.checked = toolSummaries.enabled;
+      if (model !== focused && model.value !== (toolSummaries.model ?? "")) model.value = toolSummaries.model ?? "";
+    });
     body.addEventListener("change", async (event) => {
       const target = event.target;
       if (target.id === "show-thinking") {
@@ -1153,7 +1196,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     const draw = (focus) => {
       const items = current();
       drawn = shape();
-      body.innerHTML = `${line("Order the items of the bottom status line and choose which ones show.", "Same in every browser; the Host agent can change it too. On a narrow screen the bar scrolls sideways when the shown items do not fit.")}<div class="field-row"><label class="switch"><input type="checkbox" id="statusline-toggle" ${state.ui.statusLine ? "checked" : ""}/> Show the status line</label></div><ol class="sl-order" aria-label="Status line items" data-bar="${state.ui.statusLine ? "on" : "off"}">${items
+      body.innerHTML = `${line("Order the items of the bottom status line and choose which ones show.", "Same in every browser of this machine, whichever host is open; this machine's Host agent can change it too. On a narrow screen the bar scrolls sideways when the shown items do not fit.")}<div class="field-row"><label class="switch"><input type="checkbox" id="statusline-toggle" ${state.ui.statusLine ? "checked" : ""}/> Show the status line</label></div><ol class="sl-order" aria-label="Status line items" data-bar="${state.ui.statusLine ? "on" : "off"}">${items
         .map((item, index) => {
           const meta = STATUS_ITEMS.find((entry) => entry.id === item.id) ?? { label: item.id, hint: "" };
           return `<li data-sl-item="${esc(item.id)}" data-enabled="${item.enabled ? "1" : "0"}"><span class="sl-pos mono" aria-hidden="true">${index + 1}</span><label class="switch"><input type="checkbox" data-sl-toggle="${esc(item.id)}" ${item.enabled ? "checked" : ""} aria-describedby="sl-hint-${esc(item.id)}"/><b>${esc(meta.label)}</b></label><span class="muted small one-line" id="sl-hint-${esc(item.id)}">${esc(meta.hint)}</span><span class="sl-state small">${item.enabled ? "" : "hidden"}</span><span class="sl-moves"><button type="button" class="icon-btn small" data-sl-move="up" data-id="${esc(item.id)}" aria-label="Move ${esc(meta.label)} up" ${index === 0 ? "disabled" : ""}>↑</button><button type="button" class="icon-btn small" data-sl-move="down" data-id="${esc(item.id)}" aria-label="Move ${esc(meta.label)} down" ${index === items.length - 1 ? "disabled" : ""}>↓</button></span></li>`;
@@ -1220,7 +1263,8 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       });
     });
   }
-  function hotkeys(body) {
+  function hotkeys(body, alive) {
+    const client = host();
     const draw = () => {
       const clash = conflicts();
       const rows = bindings().filter((item) => !/^chat-[2-9]$/.test(item.id));
@@ -1244,6 +1288,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       if (!edit) return;
       edit.textContent = "Press a key…";
       const pressed = await captureNext();
+      if (!alive() || host() !== client) return;
       if (pressed && pressed !== DEFAULTS[edit.dataset.rebind]) {
         if (await setUi({ hotkeys: { ...(state.ui?.hotkeys ?? {}), [edit.dataset.rebind]: pressed } })) say(`Bound to ${display(pressed)}`);
       } else if (pressed) {
@@ -1258,6 +1303,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   /** Browser alerts, and the host's one Telegram bot (scripts/telegram-failures.md 43-45). The token goes in once and never comes back;
    * pairing finished in Telegram reaches this page on host topic `telegram`, so nothing polls. */
   async function notifications(body, alive) {
+    const client = host();
     let telegram = await client.call("telegram-snapshot").catch((error) => ({ error: error.message }));
     if (!alive()) return;
     const permission = "Notification" in window ? Notification.permission : "unsupported";
@@ -1352,6 +1398,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   /** Remote devices (scripts/remote-settings-failures.md R1-R10). Pairing, rename and revoke happen only on this machine (src/web.ts
    * LOCAL_ONLY); a paired device sees the list. Status, devices and pairing changes arrive on host topic `remote`, so nothing polls. */
   async function remote(body, alive) {
+    const client = host();
     // The relay bootstrap labels a page it serves with its host (relay/bootstrap/host-page.js); a local page has no label.
     const local = client.local && document.documentElement.dataset.remoteHost === undefined;
     let status = {},
@@ -1508,6 +1555,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     });
   }
   async function deploy(body, alive) {
+    const client = host();
     const snap = await client.call("deploy-snapshot").catch((error) => ({ error: error.message }));
     if (!alive()) return;
     body.innerHTML = `${line("Self-deploys of pi-prjcts, also every night in the window.", "A deploy does not wait for idle projects: running tool calls get 10 s, then every agent continues after the restart.")}<div class="field-row"><span class="label">Window</span><span class="mono">${esc(snap.settings ? `${snap.settings.startHour}:00–${snap.settings.endHour}:00${snap.settings.idle ? " · nightly" : ""}${snap.settings.branch ? ` · follows origin/${snap.settings.branch}` : ""}` : (snap.error ?? ""))}</span><span class="badge ${snap.running ? "t-work" : ""}">${snap.running ? "deploying" : "idle"}</span></div>`;
@@ -1563,5 +1611,5 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     });
   }
 
-  return { SECTIONS, settingsOpen, openSettings, closeSettings, settingsBack, showSection };
+  return { SECTIONS, settingsOpen, openSettings, closeSettings, settingsBack, showSection, mayRedrawSettings };
 }

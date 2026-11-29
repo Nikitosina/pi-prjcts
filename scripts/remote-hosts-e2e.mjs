@@ -175,8 +175,12 @@ await client.run(async () => {
         await kit.rpc({ action: "host-agent-settings", revision, patch: { model: "fake/fake-model" } });
       }
       await switchPanels(page, status.hostId);
-      assert.equal((await other.rpc({ action: "ui-get" })).ui.theme, "midnight");
-      assert.notEqual((await client.rpc({ action: "ui-get" })).ui.theme, "midnight");
+      // Appearance is saved on this machine, whichever host's Settings is open.
+      assert.equal((await client.rpc({ action: "ui-get" })).ui.theme, "midnight");
+      assert.notEqual((await other.rpc({ action: "ui-get" })).ui.theme, "midnight");
+      // The sidebar baseline below is drawn in the default theme.
+      await client.rpc({ action: "ui-set", revision: (await client.rpc({ action: "ui-get" })).revision, patch: { theme: "claude" } });
+      await page.waitFor(`document.documentElement.dataset.theme === 'claude'`, "default theme back");
       const channels = links();
       assert.ok(channels.length);
       for (const [socket, plain] of channels) plain.unpipe(socket);

@@ -4,9 +4,14 @@
   const root = document.documentElement,
     dark = matchMedia("(prefers-color-scheme: dark)"),
     reduced = matchMedia("(prefers-reduced-motion: reduce)");
+  // Relay hosts share one origin (`/h/<hostId>/`), so each keeps its own copy; the loopback page keeps the plain key.
+  const cacheKey = () => {
+    const relayHost = /^\/h\/([A-Za-z0-9_-]{43})\/$/.exec(location.pathname)?.[1];
+    return relayHost ? `pi-relay:${relayHost}:pi-ui2-ui` : "pi-ui2-ui";
+  };
   let cached = {};
   try {
-    cached = JSON.parse(localStorage.getItem("pi-ui2-ui") || "{}") || {};
+    cached = JSON.parse(localStorage.getItem(cacheKey()) || "{}") || {};
   } catch {}
   const apply = (ui) => {
     const theme = ["claude", "midnight", "light", "system"].includes(ui.theme) ? ui.theme : "claude";
@@ -22,5 +27,5 @@
     root.dataset.motion = reduced.matches ? "off" : level;
   };
   apply(cached);
-  window.piUi2Boot = { apply, dark, reduced };
+  window.piUi2Boot = { apply, cacheKey, dark, reduced };
 })();
