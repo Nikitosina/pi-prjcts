@@ -2,7 +2,7 @@
 // A name matches `scripts/<name>.mjs`, `<name>-e2e`, `<name>-unit` or `<name>-tdd`; globs (`durable-*`) match the script basename without `.mjs`.
 // Each script already owns a private HOME, socket, port and Chrome profile, so scripts run side by side without further isolation.
 import { spawn } from "node:child_process";
-import { cpus } from "node:os";
+import { cpus, tmpdir } from "node:os";
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -60,6 +60,9 @@ function runScript(name, timeoutSec) {
     const env = { ...process.env };
     delete env.NODE_OPTIONS;
     delete env.PI_PACKAGE_DIR;
+    // Scripts never read the real Claude Code sign-in; the usage-limits scripts inject their own.
+    env.PI_PROJECTS_CLAUDE_CODE_KEYCHAIN = "off";
+    env.PI_PROJECTS_CLAUDE_CODE_CREDENTIALS = join(tmpdir(), "pi-projects-no-claude-code-credentials.json");
     const child = spawn(process.execPath, [join("scripts", `${name}.mjs`)], {
       cwd: repo,
       env,

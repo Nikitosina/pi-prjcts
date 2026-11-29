@@ -1,5 +1,6 @@
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { readFile, rename, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -420,19 +421,69 @@ const storedKey = async (key: string) => {
   const token = (await readJson(join(getAgentDir(), "auth.json")))?.[key]?.key;
   return typeof token === "string" && token ? token : undefined;
 };
+/**
+ * The Claude Code CLI sign-in, read-only: Pi's own `anthropic` login is often absent or dead while the CLI (which `claude-bridge` runs through)
+ * is fine. It is never refreshed and never written, because renewing it would rotate Claude Code's refresh token and sign the CLI out.
+ * macOS keeps it in the login keychain, other platforms in `$CLAUDE_CONFIG_DIR/.credentials.json`. Tests inject the reader.
+ */
+export type ClaudeCodeCredentialReader = () => Promise<string | undefined>;
+const CLAUDE_CODE_KEYCHAIN_SERVICE = "Claude Code-credentials";
+const readClaudeCodeKeychain: ClaudeCodeCredentialReader = () =>
+  new Promise((resolve) => {
+    if (process.platform !== "darwin" || process.env.PI_PROJECTS_CLAUDE_CODE_KEYCHAIN === "off") return resolve(undefined);
+    execFile("security", ["find-generic-password", "-s", CLAUDE_CODE_KEYCHAIN_SERVICE, "-w"], { timeout: 5000 }, (error, stdout) =>
+      resolve(error ? undefined : stdout.trim() || undefined),
+    );
+  });
+const readClaudeCodeFile: ClaudeCodeCredentialReader = async () => {
+  const path =
+    process.env.PI_PROJECTS_CLAUDE_CODE_CREDENTIALS ??
+    join(process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude"), ".credentials.json");
+  try {
+    return await readFile(path, "utf8");
+  } catch {
+    return undefined;
+  }
+};
+let claudeCodeReader: ClaudeCodeCredentialReader | null = null;
+export function setClaudeCodeCredentialReader(reader: ClaudeCodeCredentialReader | null): void {
+  claudeCodeReader = reader;
+}
+const readClaudeCodeCredential = async () =>
+  claudeCodeReader ? claudeCodeReader() : ((await readClaudeCodeKeychain()) ?? (await readClaudeCodeFile()));
+const CLAUDE_CODE_EXPIRED = "Claude Code sign-in expired; it renews the next time Claude Code runs";
+async function claudeCodeToken(now = Date.now()): Promise<string | undefined> {
+  const raw = await readClaudeCodeCredential().catch(() => undefined);
+  let oauth: any;
+  try {
+    oauth = raw ? JSON.parse(raw)?.claudeAiOauth : undefined;
+  } catch {
+    return undefined;
+  }
+  const token = oauth?.accessToken;
+  if (typeof token !== "string" || !token) return undefined;
+  const expiresAt = finite(oauth.expiresAt);
+  if (expiresAt !== null && expiresAt <= now) throw new Retry(CLAUDE_CODE_EXPIRED, null, true);
+  return token;
+}
+
 async function pollClaude(): Promise<Polled> {
-  // Read-only GET; undocumented. Same call Claude Code's own usage view makes.
-  const data = await withToken(
-    "anthropic",
-    "Claude",
-    () => storedAccess("anthropic"),
-    (token) =>
-      getJson(
-        claudeUsageUrl(),
-        { Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0" },
-        "Claude",
-      ),
-  );
+  const request = (token: string) =>
+    getJson(
+      claudeUsageUrl(),
+      { Authorization: `Bearer ${token}`, "anthropic-beta": "oauth-2025-04-20", "User-Agent": "claude-code/2.1.0" },
+      "Claude",
+    );
+  let data: any;
+  try {
+    // Read-only GET; undocumented. Same call Claude Code's own usage view makes.
+    data = await withToken("anthropic", "Claude", () => storedAccess("anthropic"), request);
+  } catch (error) {
+    if (!(error instanceof Retry && error.signedOut)) throw error;
+    const token = await claudeCodeToken();
+    if (!token) throw error;
+    data = await request(token);
+  }
   const samples: Polled = [];
   for (const [window, raw] of [
     ["5h", data?.five_hour],
