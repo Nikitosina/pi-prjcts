@@ -184,7 +184,9 @@ function cutTable(block: Block, weigh: (line: string) => number, lead: Room, res
   const out: Block[] = [];
   let current: string[] = [],
     length = header;
-  const room = () => (out.length ? rest : lead);
+  // When no row fits the first message beside the header, the table starts in a message of its own.
+  let start = lead;
+  const room = () => (out.length ? rest : start);
   const flush = () => {
     if (current.length || !out.length) out.push({ lines: [first, rule, ...current], kind: "table", count: 2 + current.length });
     current = [];
@@ -198,7 +200,7 @@ function cutTable(block: Block, weigh: (line: string) => number, lead: Room, res
       continue;
     }
     if (current.length && (length + add > room().chars || 2 + current.length + 1 > room().blocks)) flush();
-    else if (!current.length && length + add > room().chars) flush();
+    else if (!current.length && !out.length && length + add > start.chars) start = rest;
     current.push(row);
     length += add;
   }

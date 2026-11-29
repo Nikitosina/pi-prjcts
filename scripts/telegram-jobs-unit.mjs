@@ -675,7 +675,7 @@ try {
   );
   const roomy = splitRich(`| ${"h".repeat(32732)} |\n|-|\n| aaaaaa |\n| bbbbbb |\n| cccccc |`, { head: 40 });
   assert.ok(
-    roomy.length === 4 && roomy.slice(1).every((part) => part.source.startsWith(`| ${"h".repeat(32732)} |\n|-|`)),
+    roomy.length === 3 && roomy.slice(1).every((part) => part.source.startsWith(`| ${"h".repeat(32732)} |\n|-|`)),
     "rows beside a header that does not fit the first message keep the header",
   );
   const tableRows = splitRich(`| h |\n|-|\n| ${"x".repeat(30000)} |\n| ${"x".repeat(5000)} |`);

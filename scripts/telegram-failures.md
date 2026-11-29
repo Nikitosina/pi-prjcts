@@ -201,3 +201,4 @@ Proof: `scripts/telegram-jobs-unit.mjs` and `scripts/telegram-media-unit.mjs` (r
 132. A placeholder that expands to an empty line turns the rest of a table into prose, whose escaping makes a table chunk longer than measured. A chunk that is over a message once prepared is cut again, by lines when the table cut makes no progress.
 133. A table with a header and no body rows that preparation turns into prose is dropped: the table cut returns nothing. It returns the table whole, which the line cutter then cuts.
 134. The smaller room of the first message stopped table splitting for every part when the header alone left no room there. Rows are cut against the full message; the first part may hold the header alone.
+135. A table header that fits no row beside the notice header was sent alone as a part of its own, then repeated over the rows. The table then starts at the full message budget and the notice header stands alone.
