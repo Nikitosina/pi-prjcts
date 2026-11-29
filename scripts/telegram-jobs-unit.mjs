@@ -626,6 +626,28 @@ try {
     "a header that fits is repeated",
   );
   assert.equal(richMarkdown("`a\n2. $b`"), "`a\n2. $b`", "an ordered item numbered 2 does not interrupt a paragraph");
+  assert.equal(richMarkdown("`a\n01. $b`"), "`a\n01. \\$b`", "an item numbered 01 interrupts a paragraph");
+  assert.equal(richMarkdown("`a\n001) $b`"), "`a\n001) \\$b`", "an item numbered 001 interrupts a paragraph");
+  assert.equal(richMarkdown("`a\n10. $b`"), "`a\n10. $b`", "an item numbered 10 does not");
+  const bigTable = `| h |\n|-|\n${Array.from({ length: 495 }, (_, i) => `| r${i} |`).join("\n")}`;
+  assert.equal(splitRich(bigTable).length, 1, "a table of 497 blocks fits one message");
+  const midTable = splitRich(`\`\`\`\n${"x".repeat(32000)}\n\`\`\`\n\n${bigTable}\n\n\`\`\`\n${"y".repeat(32000)}\n\`\`\``, {
+    head: 40,
+    foot: 40,
+  });
+  assert.equal(
+    midTable.filter((part) => part.source.includes("| r0 |") && part.source.includes("| r494 |")).length,
+    1,
+    "a middle message takes the whole table",
+  );
+  const mixed = splitRich(`| h |\n|-|\n| ${"x".repeat(29990)} |\n| ${"$".repeat(10000)} |`);
+  assert.ok(
+    mixed.length === 2 &&
+      mixed[0].source.includes("x".repeat(29990)) &&
+      mixed[1].source.startsWith("| h |\n|-|\n| $") &&
+      mixed.every((part) => part.markdown.length <= 32768),
+    "a row that fits with its escaped header is not cut",
+  );
   const tableRows = splitRich(`| h |\n|-|\n| ${"x".repeat(30000)} |\n| ${"x".repeat(5000)} |`);
   assert.ok(
     tableRows.length === 2 && tableRows[0].source.includes("x".repeat(30000)) && tableRows[1].source.startsWith("| h |\n|-|\n"),
@@ -848,9 +870,24 @@ try {
     calls.map((c) => c.method),
     ["sendRichMessage", "sendMessage"],
   );
+  for (const [seq, tag] of [
+    [32, "button"],
+    [33, "BUTTON_DATA_INVALID"],
+    [34, "reply markup"],
+  ]) {
+    calls = [];
+    richFault = { code: 400, description: `Bad Request: can't parse entities: Unsupported start tag "${tag}" at byte offset 0` };
+    notices.push(notice(seq, { text: "TAG " + tag }));
+    await bridge.flush();
+    assert.deepEqual(
+      calls.map((c) => c.method),
+      ["sendRichMessage", "sendMessage"],
+      `a parse rejection naming "${tag}" falls back once`,
+    );
+  }
   calls = [];
   richFault = { code: 400, description: "Bad Request: cannot parse entities in rich message" };
-  notices.push(notice(31, { text: "ENTITIES" }));
+  notices.push(notice(35, { text: "ENTITIES" }));
   await bridge.flush();
   assert.deepEqual(
     calls.map((c) => c.method),

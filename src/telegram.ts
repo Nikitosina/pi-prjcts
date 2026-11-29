@@ -202,6 +202,8 @@ const RICH_FORMAT = /\brich\b|rich_message|markdown|can(?:'t|not) parse entities
 /** A 400 about the destination or the message being edited says nothing about the rich format, so the HTML copy would fail the same way. */
 const DESTINATION_REFUSED =
   /not modified|to edit not found|chat not found|PEER_ID_INVALID|user is deactivated|bot was blocked|bot was kicked|not enough rights|reply message not found|message thread|BUTTON|reply markup/i;
+/** A rejected tag or parameter is quoted in the description; its name says nothing about the destination. */
+const unquoted = (description: string) => description.replace(/"[^"]*"/g, "");
 const sameTopic = (a: TopicRef, b: TopicRef) => a.projectId === b.projectId && a.chatId === b.chatId;
 const inThread = (thread?: number) => (thread === undefined ? {} : { message_thread_id: thread });
 const topicLabel = (project: string, chat: string) => `${project} · ${chat}`.replace(/[\uE000\uE001]/g, "");
@@ -323,8 +325,8 @@ export function startTelegram(options: {
     (error.code === 400 || error.code === 404) &&
     error.apiDescription !== undefined &&
     (RICH_NOT_SUPPORTED.test(error.apiDescription) || RICH_FORMAT.test(error.apiDescription)) &&
-    !TOPIC_GONE.test(error.message) &&
-    !DESTINATION_REFUSED.test(error.message);
+    !TOPIC_GONE.test(unquoted(error.message)) &&
+    !DESTINATION_REFUSED.test(unquoted(error.message));
   const recordRichRejection = (error: TelegramError, method: string, where?: { seq: number; part: number }) =>
     recordError({ kind: "rich-rejected", at: Date.now(), method, description: error.message, code: error.code, ...where });
   const richOr = async <T>(method: string, rich: () => Promise<T>, html: () => Promise<T>): Promise<T> => {

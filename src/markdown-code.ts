@@ -22,10 +22,10 @@ export function fenceEnd(lines: string[], start: number, marker: string): number
 const HEADING = /^ {0,3}#{1,6}(?:\s|$)/,
   RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/,
   ITEM = /^\s*(?:[-*+]|\d{1,9}[.)])(?:\s|$)/,
-  INTERRUPTING_ITEM = /^\s*(?:[-*+]|1[.)])(?:\s|$)/;
+  INTERRUPTING_ITEM = /^\s*(?:[-*+]|0{0,8}1[.)])(?:\s|$)/;
 /**
  * An inline context (where a code span may reach) ends after a heading or rule and starts at a heading, rule or list item. Inside a plain
- * paragraph only a bullet or an ordered item numbered 1 interrupts it; `first` is the first line of the paragraph.
+ * paragraph only a bullet or an ordered item whose number is 1 (`01.` too) interrupts it; `first` is the first line of the paragraph.
  */
 export const inlineBreak = (first: string, previous: string, line: string) =>
   HEADING.test(previous) ||

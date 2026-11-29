@@ -146,6 +146,7 @@ export const richPlain = (text: string): string =>
     .map((line) => line.replace(/[\\`*_~|=$<>#[\]()!&+.-]/g, "\\$&"))
     .join("  \n");
 
+type Room = { chars: number; blocks: number };
 type Block = { lines: string[]; kind: "fence" | "table" | "text"; count: number };
 
 export function blocksOf(markdown: string): Block[] {
@@ -172,20 +173,40 @@ export function blocksOf(markdown: string): Block[] {
 
 const size = (lines: string[]) => lines.join("\n").length;
 
-/** A block bigger than one message is cut by lines; a fence is closed and reopened, a table repeats its header unless that alone is too big. */
+/** A table bigger than one message is cut by rows measured as prepared; each part repeats the header. Null when the header and the widest row do not fit together. */
+function cutTable(block: Block, weigh: (line: string) => number, room: Room): Block[] | null {
+  const [first, rule, ...rows] = block.lines,
+    header = weigh(first) + weigh(rule) + 1;
+  if (header + rows.reduce((most, row) => Math.max(most, weigh(row)), 0) + 1 > room.chars) return null;
+  const out: Block[] = [];
+  let current: string[] = [],
+    length = header;
+  const flush = () => {
+    if (current.length) out.push({ lines: [first, rule, ...current], kind: "table", count: 2 + current.length });
+    current = [];
+    length = header;
+  };
+  for (const row of rows) {
+    const add = weigh(row) + 1;
+    if (current.length && (length + add > room.chars || 2 + current.length + 1 > room.blocks)) flush();
+    current.push(row);
+    length += add;
+  }
+  flush();
+  return out;
+}
+
+/** A block bigger than one message is cut by lines; a fence is closed and reopened. */
 function cut(block: Block, chars: number, blocks: number): Block[] {
   const fence = block.kind === "fence" ? fenceOpener(block.lines[0]) : null,
     open = fence?.marker ?? "",
     // An opening line that is itself most of a message cannot be repeated: the block is cut as plain lines.
     fenced = fence !== null && block.lines[0].length + open.length <= chars / 4;
   const closed = fenced && block.lines.length > 1 && closesFence(block.lines.at(-1)!, open);
-  // The header is repeated while the widest row still fits beside it.
-  const widest = block.lines.slice(2).reduce((most, line) => Math.max(most, line.length), 0);
-  const repeat = block.kind === "table" && size(block.lines.slice(0, 2)) + widest + 3 <= chars;
-  const head = fenced ? [block.lines[0]] : repeat ? block.lines.slice(0, 2) : [],
+  const head = fenced ? [block.lines[0]] : [],
     tail = fenced ? [open] : [],
     body = block.lines.slice(head.length, closed ? -1 : undefined),
-    kind = (block.kind === "table" && !repeat) || (block.kind === "fence" && !fenced) ? "text" : block.kind;
+    kind = block.kind === "table" || (block.kind === "fence" && !fenced) ? "text" : block.kind;
   const room = Math.max(1, chars - size([...head, ...tail]) - 2);
   const out: Block[] = [];
   let current: string[] = [];
@@ -223,18 +244,24 @@ type Piece = { block: Block; markdown: string };
 export function splitRich(
   source: string,
   { head = 0, foot = 0, expand = (text: string) => text }: { head?: number; foot?: number; expand?: (text: string) => string } = {},
-  blocks = RICH_BLOCKS - 4,
 ): RichPart[] {
+  // What the caller adds: its header is two lines, its footer one.
+  const headBlocks = head > 0 ? 2 : 0,
+    footBlocks = foot > 0 ? 1 : 0;
+  const weigh = (line: string) => escapeText(expand(line), true).length;
   const prepare = (block: Block): Piece => ({ block, markdown: richMarkdown(expand(block.lines.join("\n"))) });
-  const pieces = (block: Block): Piece[] => {
+  // The first block is cut with the header's room kept free, so the header never stands alone before a cut block.
+  const pieces = (block: Block, room: Room = { chars: RICH_CHARS, blocks: RICH_BLOCKS }): Piece[] => {
     const piece = prepare(block);
-    if (piece.markdown.length <= RICH_CHARS && block.count <= blocks) return [piece];
+    if (piece.markdown.length <= RICH_CHARS && block.count <= RICH_BLOCKS) return [piece];
+    const rows = block.kind === "table" ? cutTable(block, weigh, room) : null;
+    if (rows) return rows.map(prepare);
     const plain = size(block.lines),
-      chars = Math.max(8, Math.floor(Math.min(RICH_CHARS, (RICH_CHARS * plain) / piece.markdown.length))),
-      cutBlocks = cut(block, chars, blocks);
+      chars = Math.max(8, Math.floor(Math.min(room.chars, (room.chars * plain) / piece.markdown.length))),
+      cutBlocks = cut(block, chars, room.blocks);
     // A cut that makes no progress (a tiny limit) is taken as it is.
     if (cutBlocks.length === 1 && size(cutBlocks[0].lines) >= plain) return [prepare(cutBlocks[0])];
-    return cutBlocks.flatMap(pieces);
+    return cutBlocks.flatMap((cutBlock) => pieces(cutBlock, room));
   };
   const parts: Piece[][] = [];
   let current: Piece[] = [],
@@ -246,12 +273,16 @@ export function splitRich(
     length = count = 0;
   };
   for (const block of blocksOf(source))
-    for (const piece of pieces(block)) {
+    for (const piece of pieces(
+      block,
+      parts.length || current.length ? undefined : { chars: RICH_CHARS - head, blocks: RICH_BLOCKS - headBlocks },
+    )) {
       const add = piece.markdown.length + (current.length ? 2 : 0),
-        cap = RICH_CHARS - (parts.length ? 0 : head);
-      if (current.length && (length + add > cap || count + piece.block.count > blocks)) flush();
+        cap = RICH_CHARS - (parts.length ? 0 : head),
+        blockCap = RICH_BLOCKS - (parts.length ? 0 : headBlocks);
+      if (current.length && (length + add > cap || count + piece.block.count > blockCap)) flush();
       // A block that fits a message whole but not with the header goes to the next message; the header then stands alone.
-      else if (head > 0 && !current.length && !parts.length && piece.markdown.length > cap && piece.markdown.length <= RICH_CHARS)
+      else if (head > 0 && !current.length && !parts.length && (piece.markdown.length > cap || piece.block.count > blockCap))
         parts.push([]);
       length += piece.markdown.length + (current.length ? 2 : 0);
       count += piece.block.count;
@@ -259,7 +290,12 @@ export function splitRich(
     }
   flush();
   const last = parts.at(-1);
-  if (last && last.reduce((sum, piece) => sum + piece.markdown.length + 2, -2) > RICH_CHARS - foot - (parts.length === 1 ? head : 0))
+  const alone = parts.length === 1;
+  if (
+    last &&
+    (last.reduce((sum, piece) => sum + piece.markdown.length + 2, -2) > RICH_CHARS - foot - (alone ? head : 0) ||
+      last.reduce((sum, piece) => sum + piece.block.count, 0) + footBlocks > RICH_BLOCKS - (alone ? headBlocks : 0))
+  )
     parts.push([]);
   return parts.map((part) => ({
     source: part.map((piece) => piece.block.lines.join("\n")).join("\n\n"),

@@ -189,3 +189,10 @@ Proof: `scripts/telegram-jobs-unit.mjs` and `scripts/telegram-media-unit.mjs` (r
 124. A cut keeps a 10% safety margin, so a table row that fits whole with its header is cut and the next part loses its header. The cut budget is the exact ratio; pieces still over the limit are cut again.
 125. Rejection matching still uses unrelated words (`chat` inside an unsupported tag in a parse error keeps the retry as rich; `can't parse message_effect_id` goes to HTML). Only `can't parse entities`, the rich format by name, markdown, or an unknown method count.
 Known and kept: a label over 1000 characters is cut in the chat (the label is a caption of the attachment, not content).
+
+## Review findings on rich messages, fifth round (2026-11-29, review of 8e17faf)
+Proof: `scripts/telegram-jobs-unit.mjs` and `scripts/telegram-media-unit.mjs` (red before, green after).
+126. A table that fits a message is cut: a header, a delimiter and 495 short rows count 497 blocks, over the splitter's own cap of 496 (500 minus a cushion), although the limit is 500 and the header and footer are known. Only the real limits of the message being built apply: 500 blocks and 32768 characters, less the header's blocks in the first message and the footer's in the last.
+127. A row that fits with its header is cut: the cut budget scales by the table-wide escape ratio, so a few `$` rows shrink the budget for an ASCII row, and header repetition is switched off. The header and each row are measured as prepared (escaped); a table is cut by prepared size, and a row that fits with its header is never cut.
+128. An explicit parse rejection naming a quoted tag (`Unsupported start tag "button"`) matches the destination keyword `BUTTON` inside the quotes, so the rich content is retried instead of falling back. Destination keywords are matched against the description without double-quoted parts.
+129. Only a literal `1` interrupts a paragraph as an ordered item. CommonMark: one to nine digits whose value is 1 (`01.`, `001)`), so an unmatched backtick before can pair with one after an artifact link in the item and hide a real attachment.

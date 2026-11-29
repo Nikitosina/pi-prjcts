@@ -104,6 +104,10 @@ for (const [text, count] of [
   [`- item \`\n- Example: \`${demoLink}\``, 0],
   [`Example: \`first line\n2. ${demoLink}\``, 0],
   [`- a \`\n2. ${demoLink}\``, 1],
+  [`Example: \`first line\n01. ${demoLink}\``, 1],
+  [`Example: \`first line\n001) ${demoLink}\``, 1],
+  [`Example: \`first line\n0000000001. ${demoLink}\``, 0],
+  [`Example: \`first line\n10. ${demoLink}\``, 0],
   [`\`example\n${demoLink}\``, 0],
   [`~~~\r${demoLink}\r~~~`, 0],
 ])
