@@ -1,11 +1,7 @@
-// Full local paths for the composer: a `file:` URL that a browser hands over on a drop or paste becomes a plain path.
-// A bare File is never turned into a path (browsers hide it), and nothing here reads file contents.
+// Full local paths for the composer: a `file:` URL that a browser hands over on a drop or paste, with no File beside it, becomes a plain path.
+// A File is never turned into a path (browsers hide it): the composer attaches it as an upload. Nothing here reads file contents.
 
-export const PathSource = { Path: "path", FileOnly: "file-only", None: "none" };
-
-/** The one-line explanation shown when a drop or paste carries a File without its path. */
-export const FILE_ONLY_NOTE =
-  "The browser gave only the file name, not its path. In Finder select the file, press ⌥⌘C (Copy as Pathname), then paste here.";
+export const PathSource = { Path: "path", Files: "files", None: "none" };
 
 /** The plain path a local `file:` URL names; null for another scheme, a remote host or an escape that does not decode. */
 function localPath(line) {
@@ -35,17 +31,15 @@ function pathsFrom(text, comments) {
   return lines.length && paths.every((path) => path !== null) ? paths : null;
 }
 
-/** What a DataTransfer (drop) or clipboardData (paste) supplies: file URLs as paths, a File with no URL, or nothing for the browser to handle. */
+/** What a DataTransfer (drop) or clipboardData (paste) supplies: Files to attach, else file URLs as paths, or nothing for the browser to handle. */
 export function pathsFromTransfer(transfer) {
   const types = [...(transfer?.types ?? [])];
+  if (types.includes("Files") || transfer?.files?.length > 0) return { source: PathSource.Files, paths: [] };
   for (const type of ["text/uri-list", "text/plain"]) {
     const paths = types.includes(type) ? pathsFrom(transfer.getData(type), type === "text/uri-list") : null;
     if (paths) return { source: PathSource.Path, paths };
   }
-  if (types.includes("text/plain") && /^\/[^\r\n]*$/.test(transfer.getData("text/plain").trim()))
-    return { source: PathSource.None, paths: [] };
-  const hasFile = types.includes("Files") || transfer?.files?.length > 0;
-  return { source: hasFile ? PathSource.FileOnly : PathSource.None, paths: [] };
+  return { source: PathSource.None, paths: [] };
 }
 
 /** Puts `text` into the textarea and returns whether it fit. A drop keeps the selection and inserts after it; a paste replaces it. */

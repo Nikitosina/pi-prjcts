@@ -64,6 +64,40 @@ function localFetch(path, init = {}) {
   return fetch(url.pathname + url.search, { ...init, redirect: "error", headers: { ...init.headers, authorization: `Bearer ${token}` } });
 }
 
+/** The upload answer: `{ ok, data }` or `{ ok: false, error }`, whatever the status. */
+function uploadResult(status, text) {
+  let body;
+  try {
+    body = JSON.parse(text);
+  } catch {
+    throw new HostError(`Host answered HTTP ${status}`, status, false, false);
+  }
+  if (!body.ok) throw new HostError(String(body.error ?? "Upload failed"), status, body.refused === true, typeof body.error === "string");
+  return body.data;
+}
+/** A raw-body POST on this origin; `fetch` has no upload progress, so the local host uses XHR. */
+function localUpload(path, headers, file, { onProgress, signal }) {
+  if (!token) throw new HostError("Not signed in", 401);
+  return new Promise((resolve, reject) => {
+    const request = new XMLHttpRequest();
+    request.open("POST", path);
+    request.setRequestHeader("authorization", `Bearer ${token}`);
+    for (const [name, value] of Object.entries(headers)) request.setRequestHeader(name, value);
+    request.upload.onprogress = (event) => event.lengthComputable && onProgress?.(event.loaded / event.total);
+    request.onload = () => {
+      try {
+        resolve(uploadResult(request.status, request.responseText));
+      } catch (error) {
+        reject(error);
+      }
+    };
+    request.onerror = () => reject(new HostError("Could not reach the host", 0, false, false));
+    request.onabort = () => reject(new DOMException("Aborted", "AbortError"));
+    signal?.addEventListener("abort", () => request.abort(), { once: true });
+    request.send(file);
+  });
+}
+
 /**
  * Reads one SSE stream (`/live` or `/changes`) and calls `onFrame` per JSON frame. Reconnects with backoff until `stop()`.
  * `onState(up)` reports the connection for the status line. A 4xx (e.g. host streams before the backend merge) backs off to 60 s.
@@ -197,6 +231,16 @@ function hostClient(transport) {
         signal,
         (fetch) => requestAction(fetch, action, input, signal),
       );
+    },
+    /** Stores `file` on the host that owns the project: as a project upload, or with `chat` as an attachment in that chat's artifacts. Resolves to the record. A tunnel gives no progress. */
+    upload(projectId, file, { chat, onProgress, signal } = {}) {
+      const path = `/upload?project=${encodeURIComponent(projectId)}${chat ? `&chat=${encodeURIComponent(chat)}` : ""}`,
+        headers = { "x-filename": encodeURIComponent(file.name || "pasted file") };
+      if (transport.local) return localUpload(path, headers, file, { onProgress, signal });
+      return run(false, signal, async (fetch) => {
+        const response = await fetch(path, { method: "POST", headers, body: file, signal });
+        return uploadResult(response.status, await response.text());
+      });
     },
     stream(path, onFrame, onState) {
       return (transport.local && path === "/changes?project=host" ? openSharedStream : openStream)(transport, path, onFrame, onState);

@@ -11,6 +11,7 @@ import { command, workspaceIsolation, workspaceReceipts } from "./workspace-isol
 import { isolationProvider, type WorkspaceIntent } from "./workspace-types.ts";
 import { worktreeSetup } from "./worktree-maintenance.ts";
 import { cli } from "./vcs.ts";
+import { chatArtifactScope, stableUuid as uuid } from "./artifacts.ts";
 
 export type { CoordinatorWorkspaceRequest, CoordinatorWorkspaceReady, CoordinatorWorkspaceView } from "./coordinator-workspace-state.ts";
 import {
@@ -138,7 +139,7 @@ export function coordinatorWorkspaces(input: {
       const proposed: CoordinatorWorkspaceBinding = {
         ...request,
         threadId,
-        scope: uuid(`${project.id}:${threadId}:artifacts`),
+        scope: chatArtifactScope(project.id, request.chatId),
         grant,
         scopeId: scope.id,
         intent,
@@ -326,10 +327,6 @@ export function coordinatorWorkspaces(input: {
 
 function copy<T>(value: T): T {
   return JSON.parse(JSON.stringify(value));
-}
-function uuid(value: string): string {
-  const hex = createHash("sha256").update(value).digest("hex");
-  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-5${hex.slice(13, 16)}-a${hex.slice(17, 20)}-${hex.slice(20, 32)}`;
 }
 async function ownerHead(checkout: string): Promise<string> {
   const result = await command(cli.git(), ["rev-parse", "HEAD"], checkout);

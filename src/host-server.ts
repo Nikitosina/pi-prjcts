@@ -116,7 +116,16 @@ import {
 } from "./github-authorization.ts";
 import { settingsApplication } from "./settings-application.ts";
 import { libraryImport, libraryList, libraryRead } from "./project-library.ts";
-import { attachmentImageCopies, attachmentMessage, deleteUpload, listUploads, saveUpload, uploadRecord, uploadText } from "./uploads.ts";
+import { deleteUpload, listUploads, saveUpload, uploadText } from "./uploads.ts";
+import {
+  attachmentExists,
+  attachmentImageCopies,
+  attachmentMessage,
+  deleteAttachment,
+  modelParts,
+  saveAttachment,
+} from "./chat-attachments.ts";
+import { chatArtifactScope } from "./artifacts.ts";
 import { createModelRuntime, loadProviderExtensions } from "./provider-extensions.ts";
 import { openToolSummaries } from "./tool-summaries.ts";
 import { projectModelCatalog, projectModelPicker } from "./project-models.ts";
@@ -713,6 +722,14 @@ async function dispatchRequest(input: RequestData, literalMessage = false): Prom
     }
     case "upload-delete":
       return withProjectLock(input.id, async () => deleteUpload(ownedProjectDir(input.id), input.uploadId));
+    case "attachment-delete":
+      return withProjectLock(input.id, async () => {
+        // A file a message already names stays: the same bytes may be attached again after a send.
+        if (jobs(input.id).some((job) => (job.chatId ?? "main") === input.chatId && job.attachments?.includes(input.attachmentId)))
+          return { deleted: false };
+        deleteAttachment(ownedProjectDir(input.id), chatArtifactScope(input.id, input.chatId), input.attachmentId);
+        return { deleted: true };
+      });
     case "library-read":
       return libraryRead(ownedProjectDir(input.id), input);
     case "settings-snapshot":
@@ -1816,7 +1833,9 @@ async function dispatchRequest(input: RequestData, literalMessage = false): Prom
         const project = loadProject(input.id);
         if (project.deleted) throw new Error("Project is deleted; admission is denied");
         if (project.archived) throw new Error("Project is archived; admission is denied");
-        for (const upload of input.attachments ?? []) uploadRecord(ownedProjectDir(input.id), upload);
+        for (const attachment of input.attachments ?? [])
+          if (!attachmentExists(ownedProjectDir(input.id), chatArtifactScope(input.id, chatId), attachment))
+            throw new Error("Unknown attachment for this chat");
         return {
           id: input.requestId ?? randomUUID(),
           text: input.text,
@@ -1865,20 +1884,22 @@ async function dispatchRequest(input: RequestData, literalMessage = false): Prom
           // A settled record the runtime has no submission for is history, not a message waiting to be sent.
           if (prior && prior.state !== "queued" && prior.state !== "running") return prior;
           // Everything that can refuse runs before anything is recorded or granted.
-          const { job, parts } = await refusing(async () => {
+          const { job, images } = await refusing(async () => {
             const job = prior ?? prepareJob();
             // The saved content is the message; only a new message is built from the text (a legacy record without it never reaches here).
             // The job keeps what the owner typed; the coordinator receives the expanded skill.
             // `/skill:<name>` anywhere: skill blocks precede the owner's words. `@issue:/@doc:/@upload:/@file:` and `#123` / `PR #123`: compact untrusted blocks follow them.
             const dir = ownedProjectDir(input.id);
             const saved = job.delivery;
-            // The uploads are read once: the same reduced copies are checked here and handed to the runtime below.
+            // The files are read once: the same reduced copies are checked here and handed to the runtime below.
+            const scope = chatArtifactScope(input.id, chatId);
             const built = saved
               ? undefined
               : literalMessage
                 ? { content: job.text, images: [] }
-                : attachmentMessage(
+                : await attachmentMessage(
                     dir,
+                    scope,
                     (skillNames(job.text).length ? await expandSkillCommand(await configuredSkills(input.id), job.text) : job.text) +
                       (await referencedItemsBlock(loadProject(input.id), dir, job.text)) +
                       (await referencedPrBlock(loadProject(input.id), job.text)),
@@ -1891,7 +1912,7 @@ async function dispatchRequest(input: RequestData, literalMessage = false): Prom
               throw new Error(`Message with its skills and references is too large to send (${content.length} characters; limit 120000)`);
             if (saved && saved.images === undefined && job.attachments?.length)
               throw new Error("The saved message does not say which images went with it; send it again as a new message");
-            const images = built?.images ?? attachmentImageCopies(dir, saved!.images, true);
+            const images = built?.images ?? (await attachmentImageCopies(dir, scope, job.attachments, saved!.images, true));
             if (images.length !== (saved?.images?.length ?? images.length))
               throw new Error("An image attached to the saved message is no longer available; send it again as a new message");
             if ((await owner.jobs()).paused) throw new Error("Project plan is paused; admission is denied");
@@ -1905,12 +1926,12 @@ async function dispatchRequest(input: RequestData, literalMessage = false): Prom
                 origin,
                 delivery: { content, ...(literalMessage ? { literal: true as const } : {}), images: images.map(({ id }) => id) },
               },
-              parts: images.map(({ part }) => part),
+              images,
             };
           });
           saveJob(input.id, job);
           const effective = job.delivery!.content;
-          await owner.admit(parts.length ? [{ type: "text", text: effective }, ...parts] : effective, {
+          await owner.admit(modelParts(effective, images), {
             requestId: job.id,
             origin: job.origin === "telegram" ? "telegram" : undefined,
             chatId: input.chatId,
@@ -2064,11 +2085,13 @@ async function bindInbox() {
       dispatch,
       async (id, onFrame, onEnd, chatId) =>
         id === HOST_FEED ? requireHostAgent().watchLive(onFrame, onEnd) : (await durable(id)).watchLive(onFrame, onEnd, chatId),
-      (id, filename, bytes) =>
+      (id, filename, bytes, chatId) =>
         withProjectLock(id, async () => {
           const project = loadProject(id);
           if (project.deleted || project.archived) throw new Error("Inactive project cannot take uploads");
-          return saveUpload(ownedProjectDir(id), { filename, bytes });
+          return chatId
+            ? saveAttachment(ownedProjectDir(id), chatArtifactScope(id, chatId), { filename, bytes })
+            : saveUpload(ownedProjectDir(id), { filename, bytes });
         }),
       () => notifier.seq(),
       () => remote,

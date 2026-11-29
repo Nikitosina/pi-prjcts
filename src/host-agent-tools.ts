@@ -139,6 +139,7 @@ export const ACTION_POLICY: Record<Action, ActionPolicy> = {
   "upload-list": allow("A project's uploads."),
   "upload-read": allow("Read an upload."),
   "upload-delete": dangerous("Delete an upload."),
+  "attachment-delete": exclude("Composer-only: removes a file the owner attached to an unsent message."),
   "schedule-create": allow("Schedule a message for a project."),
   "schedule-enable": allow("Enable or disable a schedule."),
   "schedule-run": allow("Run a schedule's prompt now, enabled or not."),

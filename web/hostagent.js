@@ -31,6 +31,14 @@ export function mountHostagent(host, chat, media) {
     // Every load gets a number; an older response never paints over a newer one.
     loads = 0;
 
+  // The Host agent works on the whole host, with no project to keep an upload in: a dropped file is explained, not attached, and not opened by the browser.
+  const carriesFiles = (event) => event.dataTransfer?.types.includes("Files");
+  drawer.addEventListener("dragover", (event) => carriesFiles(event) && event.preventDefault());
+  drawer.addEventListener("drop", (event) => {
+    if (!carriesFiles(event)) return;
+    event.preventDefault();
+    toast("The Host agent has no project to keep files in. Open a project chat to attach files.", { error: true });
+  });
   const pendingApprovals = () => approvals.filter((item) => item.state === "pending");
   const HOST_SCOPE = "host|"; // the Host agent's reveal scope in chat.js
   const isOpen = () => drawer.dataset.open === "1";

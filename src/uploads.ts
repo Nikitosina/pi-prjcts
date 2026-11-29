@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:fs";
-import { open } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
 import { basename, join } from "node:path";
 import { Type, type Static } from "typebox";
 import { modelCopy, sniffImageMime, type ResultBlock } from "./binary-results.ts";
@@ -55,7 +55,7 @@ export function validUploadName(name: string): string {
   return name;
 }
 
-function detect(bytes: Buffer): { kind: UploadRecord["kind"]; mime: string } {
+export function detectUpload(bytes: Buffer): { kind: UploadRecord["kind"]; mime: string } {
   if (bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return { kind: "image", mime: "image/png" };
   if (bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255) return { kind: "image", mime: "image/jpeg" };
   if (bytes.subarray(0, 4).toString("latin1") === "RIFF" && bytes.subarray(8, 12).toString("latin1") === "WEBP")
@@ -106,7 +106,7 @@ export async function saveUpload(dir: string, input: { filename: string; bytes: 
   const sha256 = createHash("sha256").update(bytes).digest("hex");
   const existing = listUploads(dir).find((item) => item.sha256 === sha256 && item.filename === filename);
   if (existing) return existing;
-  const { kind, mime } = detect(bytes);
+  const { kind, mime } = detectUpload(bytes);
   const extracted = await extract(kind, bytes);
   const chars = [...extracted.text],
     truncated = chars.length > TEXT_MAX_CHARS;
@@ -146,9 +146,12 @@ export function listUploads(dir: string): UploadRecord[] {
 export function uploadRecord(dir: string, id: string): UploadRecord {
   parse(Id, id);
   const path = folder(dir);
-  const record = path ? listUploads(dir).find((item) => item.id === id) : undefined;
-  if (!record) throw new Error("Unknown upload for this project");
-  return record;
+  try {
+    if (path) return parse(UploadRecord, readJson(join(path, `${id}.json`)));
+  } catch (error) {
+    if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+  }
+  throw new Error("Unknown upload for this project");
 }
 
 export function uploadText(dir: string, id: string): { record: UploadRecord; text: string } {
@@ -173,55 +176,23 @@ export function deleteUpload(dir: string, id: string): { deleted: string } {
   return { deleted: record.id };
 }
 
-type ImagePart = { type: "image"; data: string; mimeType: string };
+export type ImagePart = { type: "image"; data: string; mimeType: string };
 /** The bounded image the model sees for an upload; null for non-images and for uploads stored before copies existed. */
-export function uploadModelCopy(dir: string, id: string): ImagePart | null {
+export async function uploadModelCopy(dir: string, id: string): Promise<ImagePart | null> {
   const record = uploadRecord(dir, id),
     path = join(folder(dir)!, `${record.id}.model`);
-  if (record.kind !== "image" || !existsSync(path)) return null;
-  const bytes = readFileSync(path),
-    mimeType = sniffImageMime(bytes);
-  return mimeType ? { type: "image", data: bytes.toString("base64"), mimeType } : null;
+  if (record.kind !== "image") return null;
+  const bytes = await readFile(path).catch(() => null),
+    mimeType = bytes && sniffImageMime(bytes);
+  return bytes && mimeType ? { type: "image", data: bytes.toString("base64"), mimeType } : null;
 }
 
 /** Result of reading an image upload: its record and reference as text, plus the bounded copy when one exists. */
-export function uploadImageResult(dir: string, id: string): ResultBlock[] {
+export async function uploadImageResult(dir: string, id: string): Promise<ResultBlock[]> {
   const record = uploadRecord(dir, id),
-    copy = uploadModelCopy(dir, id);
+    copy = await uploadModelCopy(dir, id);
   const note = copy
     ? "Reduced copy attached; the full image is the owner's upload."
     : "No reduced copy; the owner can view the image in the Knowledge tab.";
   return [{ type: "text", text: JSON.stringify({ record, ref: `upload:${record.id}`, note }) }, ...(copy ? [copy] : [])];
 }
-export type AttachedImage = { id: string; part: ImagePart };
-/** An owner message's text with its attachment block naming each upload, and the reduced image copies that go in inline (one pass over the uploads). */
-export function attachmentMessage(
-  dir: string,
-  text: string,
-  ids: readonly string[] | undefined,
-  acceptsImages: boolean,
-): { content: string; images: AttachedImage[] } {
-  if (!ids?.length) return { content: text, images: [] };
-  // A deleted upload (e.g. before a restart re-admits a queued job) stays named, not fatal; `message` validates IDs up front.
-  const known = new Map(listUploads(dir).map((record) => [record.id, record]));
-  const images: AttachedImage[] = [];
-  const lines = ids.map((id) => {
-    const record = known.get(id);
-    if (!record) return `- deleted upload ${id}`;
-    const copy = acceptsImages && record.kind === "image" ? uploadModelCopy(dir, record.id) : null,
-      inline = copy !== null;
-    if (copy) images.push({ id: record.id, part: copy });
-    return `- ${record.filename} · ${record.kind} · ${record.size} bytes · upload ${record.id}${inline ? " · image attached (reduced copy)" : ""}`;
-  });
-  return { content: `${text}\n\n${ATTACHMENT_HEADER}\n${lines.join("\n")}`, images };
-}
-/** The reduced image copies of the given uploads, for content whose text was saved earlier; an upload without one is left out. */
-export function attachmentImageCopies(dir: string, ids: readonly string[] | undefined, acceptsImages: boolean): AttachedImage[] {
-  if (!ids?.length || !acceptsImages) return [];
-  const known = new Map(listUploads(dir).map((record) => [record.id, record]));
-  return ids.flatMap((id) => {
-    const copy = known.get(id)?.kind === "image" ? uploadModelCopy(dir, id) : null;
-    return copy ? [{ id, part: copy }] : [];
-  });
-}
-export const ATTACHMENT_HEADER = "[Attached files: project uploads; read with projects_upload_read, find with projects_search]";
