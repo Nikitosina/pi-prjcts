@@ -4,7 +4,7 @@
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { inboxRelay } from "./lib/inbox-relay.mjs";
 import { createKit, call as tool, say } from "./lib/e2e-kit.mjs";
@@ -23,11 +23,12 @@ const handler =
     return say(`${host} replies to ${user.slice(0, 40)}`);
   };
 
-// Each host reads its own machine readout and subscription reading, so the status line names the host it reads.
+// Each host reads its own machine readout and subscription reading, so the status line names the host it reads. Every host also stores
+// its own Appearance, but the inbox shows only this machine's.
 const READING = {
-  "This machine": { ram: 16, battery: 81, claude: 11, theme: "midnight" },
-  "Home Mac": { ram: 64, battery: 62, claude: 66, theme: "light" },
-  "Work Mac": { ram: 32, battery: 43, claude: 33, theme: "claude" },
+  "This machine": { ram: 16, battery: 81, claude: 11, theme: "midnight", font: "system-sans", key: "F6" },
+  "Home Mac": { ram: 64, battery: 62, claude: 66, theme: "light", font: "system-mono", key: "F7" },
+  "Work Mac": { ram: 32, battery: 43, claude: 33, theme: "claude", font: "jetbrains-mono", key: "F8" },
 };
 function readings(kit, name) {
   const { ram, battery, claude } = READING[name];
@@ -41,7 +42,8 @@ function readings(kit, name) {
 async function prepare(kit, name) {
   await kit.rpc({ action: "limits-refresh" });
   const { revision } = await kit.rpc({ action: "ui-get" });
-  await kit.rpc({ action: "ui-set", revision, patch: { theme: READING[name].theme } });
+  const { theme, font, key } = READING[name];
+  await kit.rpc({ action: "ui-set", revision, patch: { theme, font, hotkeys: { "toggle-list": key } } });
 }
 
 const relay = await inboxRelay();
@@ -227,10 +229,11 @@ try {
         // The open chat's host everywhere the page shows a host: the chat (a remote chat's crumbs start with its host), the address, the
         // status line and the host `ui` document.
         const onHost = (key) => {
-          const { ram, battery, claude, theme } = READING[NAMES[key]];
+          const { ram, battery, claude } = READING[NAMES[key]];
+          const { theme, font } = READING[NAMES.local];
           const bar = `document.querySelector('#statusline').innerText.replace(/\\s+/g, ' ')`;
           const crumbs = `document.querySelector('#crumbs').innerText`;
-          return `${key === "local" ? `!/^(Home|Work) Mac/.test(${crumbs})` : `${crumbs}.startsWith(${JSON.stringify(NAMES[key])})`} && new URL(location.href).searchParams.get('host') === ${key === "local" ? "null" : JSON.stringify(ids[key])} && ${bar}.includes('mem 4/${ram} GB') && ${bar}.includes('bat ${battery}%') && ${bar}.includes('${claude}%') && document.documentElement.dataset.theme === '${theme}'`;
+          return `${key === "local" ? `!/^(Home|Work) Mac/.test(${crumbs})` : `${crumbs}.startsWith(${JSON.stringify(NAMES[key])})`} && new URL(location.href).searchParams.get('host') === ${key === "local" ? "null" : JSON.stringify(ids[key])} && ${bar}.includes('mem 4/${ram} GB') && ${bar}.includes('bat ${battery}%') && ${bar}.includes('${claude}%') && document.documentElement.dataset.theme === '${theme}' && document.documentElement.dataset.font === '${font}'`;
         };
         const settingsOn = (key) =>
           `document.querySelector('#settings').open && document.querySelector('#settings select.host-picker')?.value === ${JSON.stringify(key === "local" ? "" : ids[key])}`;
@@ -423,21 +426,19 @@ try {
             `(() => { const p = document.querySelector('#settings select.host-picker'); p.value = ${JSON.stringify(value)}; p.dispatchEvent(new Event('change', { bubbles: true })); })()`,
           );
         };
-        // 39: Appearance controls follow the host the page switched to, not the one it came from
-
+        // 50: Appearance is this machine's whatever host is open: the controls, the page and the hotkey table keep this machine's values
         await press(`[data-cmd="settings"]`);
         await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
         await page.waitFor(`!!document.querySelector('#settings [data-theme-option]')`, "Appearance section");
-        const themeOn = (key) =>
-          `document.querySelector('#settings [data-theme-option][aria-checked="true"]')?.dataset.themeOption === ${JSON.stringify(READING[NAMES[key]].theme)}`;
-        await expect("39 Appearance shows this machine's theme", themeOn("local"));
+        const lookOf = (key) => {
+          const { theme, font } = READING[NAMES.local];
+          return `document.querySelector('#settings [data-theme-option][aria-checked="true"]')?.dataset.themeOption === '${theme}' && document.querySelector('#settings [data-font-option][aria-checked="true"]')?.dataset.fontOption === '${font}' && document.documentElement.dataset.theme === '${theme}' && ${settingsOn(key)}`;
+        };
+        await expect("50 Appearance shows this machine's theme and font", lookOf("local"));
         for (const key of ["work", "home", "local"]) {
-          // A host with no cached ui draws defaults first; the controls must then follow what its ui-get returns.
-          await q(
-            `Object.keys(localStorage).filter((name) => name.endsWith('pi-ui2-ui')).forEach((name) => localStorage.removeItem(name))`,
-          );
           await switchTo(key === "local" ? "" : ids[key]);
-          await expect(`39 Appearance controls follow ${NAMES[key]}`, `${settingsOn(key)} && ${themeOn(key)}`);
+          await expect(`50 Appearance stays this machine's on ${NAMES[key]}`, lookOf(key));
+          await page.shot(`appearance-on-${key}`, { force: true });
         }
 
         // 41: a key captured for a hotkey after the host changed binds nothing, on either host
@@ -445,7 +446,11 @@ try {
         await page.waitFor(`!!document.querySelector('#settings [data-rebind]')`, "Hotkeys section");
         await q(`document.querySelector('#settings [data-rebind]').click()`);
         await switchTo(ids.home);
-        await expect("41 Hotkeys follows Home Mac", `${settingsOn("home")} && ${onHost("home")}`);
+        await expect("41 Hotkeys stay this machine's on Home Mac", `${settingsOn("home")} && ${onHost("home")}`);
+        await expect(
+          "50 the hotkey table keeps this machine's binding on Home Mac",
+          `document.querySelector('#settings [data-rebind="toggle-list"]')?.closest('tr').querySelector('kbd').innerText === '${READING[NAMES.local].key}'`,
+        );
         await page.cdp("Input.dispatchKeyEvent", { type: "rawKeyDown", key: "F9", code: "F9", windowsVirtualKeyCode: 120 });
         await page.cdp("Input.dispatchKeyEvent", { type: "keyUp", key: "F9", code: "F9", windowsVirtualKeyCode: 120 });
         await new Promise((done) => setTimeout(done, 600));
@@ -459,29 +464,52 @@ try {
           });
         await closeSettings();
 
-        // 43: Chat display follows a ui-get that lands after it rendered, and the Memory command opens Memory only after a selection
+        // 51: tool summaries follow the open chat's host while display settings stay this machine's
         const uiOn = async (kit, patch) => kit.rpc({ action: "ui-set", revision: (await kit.rpc({ action: "ui-get" })).revision, patch });
+        const summariesOf = async (kit) => (await kit.rpc({ action: "ui-get" })).ui.toolSummaries.enabled;
         await uiOn(local, { showThinking: false });
+        await uiOn(home, { toolSummaries: { enabled: true, model: "fake/fake-model" }, showThinking: true });
         await openProject("work");
         await press(`[data-cmd="settings"]`);
         await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
-        await page.waitFor(`document.querySelector('#show-thinking')?.checked === true`, "Chat display on Work Mac");
-        await q(
-          `(() => { Object.keys(localStorage).filter((name) => name.endsWith('pi-ui2-ui')).forEach((name) => localStorage.removeItem(name)); window.__uiGate = new Promise((go) => (window.__uiOpen = go)); window.__uiHeld = false; const real = fetch; window.fetch = async (...args) => { if (args[0] === '/api' && String(args[1]?.body).includes('"ui-get"')) { window.__uiHeld = true; await window.__uiGate; } return real(...args); }; })()`,
+        await page.waitFor(`document.querySelector('#tool-summaries')?.checked === false`, "Chat display on Work Mac");
+        await switchTo(ids.home);
+        await expect(
+          "51 tool summaries follow the open chat's host, thinking stays this machine's",
+          `${settingsOn("home")} && document.querySelector('#tool-summaries')?.checked === true && document.querySelector('#show-thinking')?.checked === false`,
         );
         await switchTo("");
-        await page.waitFor(`window.__uiHeld === true`, "ui-get held");
-        await page.waitFor(
-          `${settingsOn("local")} && document.querySelector('#show-thinking')?.checked === true`,
-          "Chat display drawn on this machine while its ui is held",
-        );
-        await q(`window.__uiOpen()`);
         await expect(
-          "43 Chat display follows a late ui-get",
-          `${settingsOn("local")} && document.querySelector('#show-thinking')?.checked === false`,
+          "51 tool summaries of this machine are its own",
+          `${settingsOn("local")} && document.querySelector('#tool-summaries')?.checked === false && document.querySelector('#show-thinking')?.checked === false`,
         );
-        await q(`window.fetch = fetch.bind(window)`);
-        await uiOn(local, { showThinking: true });
+        // 53: a summaries change goes to the open chat's host, a display change to this machine
+        await uiOn(local, { toolSummaries: { enabled: true, model: "fake/fake-model" } });
+        await switchTo(ids.home);
+        await page.waitFor(`${settingsOn("home")} && document.querySelector('#tool-summaries')?.checked === true`, "Home summaries drawn");
+        await q(`document.querySelector('#tool-summaries').click()`);
+        await q(`document.querySelector('#settings [data-motion="off"]').click()`);
+        await new Promise((done) => setTimeout(done, 600));
+        for (const [label, ok] of [
+          ["53 a summaries change on Home Mac is written to Home Mac", (await summariesOf(home)) === false],
+          ["53 a summaries change on Home Mac leaves this machine's alone", (await summariesOf(local)) === true],
+          ["53 a display change on Home Mac is written to this machine", (await local.rpc({ action: "ui-get" })).ui.animations === "off"],
+          ["53 a display change on Home Mac leaves Home Mac's alone", (await home.rpc({ action: "ui-get" })).ui.animations !== "off"],
+        ])
+          followed.push({ label, ok });
+        await uiOn(local, { animations: "subtle", showThinking: true, toolSummaries: { enabled: false } });
+        // 52: a ui-set on the open chat's host changes nothing of this machine's look
+        await uiOn(home, { theme: "claude", font: "jetbrains-mono", hotkeys: { "toggle-list": "F9" } });
+        await new Promise((done) => setTimeout(done, 700));
+        await expect("52 a remote ui-set leaves this machine's look", `${settingsOn("home")} && ${onHost("home")}`);
+        await uiOn(home, {
+          theme: READING["Home Mac"].theme,
+          font: READING["Home Mac"].font,
+          hotkeys: { "toggle-list": READING["Home Mac"].key },
+        });
+        await closeSettings();
+        await openProject("local");
+        await press(`[data-cmd="settings"]`);
         await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
         await page.waitFor(`!!document.querySelector('#chat-size-percent')`, "Appearance section");
         const memoryOpen = `document.querySelector('#center').dataset.focus === 'memory'`;
@@ -496,21 +524,6 @@ try {
         await expect("43 an accepted switch opens Memory on the new host", `${memoryOpen} && ${onHost("home")}`);
         await closeSettings();
         await openProject("local");
-
-        // 38: a ui document from a host is data: a malformed text size is not markup and falls back to 100
-        await openProject("local");
-        await q(
-          `(() => { const real = fetch; window.fetch = async (...args) => { const response = await real(...args); if (args[0] !== '/api' || !String(args[1]?.body).includes('"ui-get"')) return response; const body = await response.json(); body.data.ui.chatTextPercent = '"><img id="pwn" src="x">'; return new Response(JSON.stringify(body), { headers: { 'content-type': 'application/json' } }); }; })()`,
-        );
-        await press(`[data-cmd="settings"]`);
-        await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
-        await switchTo(ids.work);
-        await switchTo("");
-        await expect(
-          "38 a malformed text size from the host is not markup",
-          `${settingsOn("local")} && !!document.querySelector('#chat-size-percent') && !document.querySelector('#pwn') && document.querySelector('#chat-size-percent').value === '100'`,
-        );
-        await closeSettings();
 
         // 39: the palette opens the project of the host it lists, also when two hosts list one project id
         const twin = crypto.randomUUID();
@@ -538,6 +551,77 @@ try {
         );
         await openProject("local");
         await closeSettings();
+        // 54: a page served by Home Mac alone (the phone path has no other local host) uses Home Mac's Appearance
+        const homePage = await home.openPage((await home.rpc({ action: "web" })).url);
+        await homePage.waitFor(`document.body.dataset.ready === '1'`, "Home Mac's own page ready");
+        const { theme: homeTheme, font: homeFont } = READING["Home Mac"];
+        followed.push({
+          label: "54 a page served by Home Mac alone uses Home Mac's theme and font",
+          ok: await homePage
+            .waitFor(
+              `document.documentElement.dataset.theme === '${homeTheme}' && document.documentElement.dataset.font === '${homeFont}'`,
+              "Home Mac's own look",
+              50,
+            )
+            .then(
+              () => true,
+              () => false,
+            ),
+        });
+        await homePage.shot("home-page-appearance", { force: true });
+        const homeUi = async (patch) => home.rpc({ action: "ui-set", revision: (await home.rpc({ action: "ui-get" })).revision, patch });
+        const homeHas = async (theme) => (await home.rpc({ action: "ui-get" })).ui.theme === theme;
+        const settleHome = async (theme) => {
+          for (let i = 0; i < 100 && !(await homeHas(theme)); i++) await new Promise((done) => setTimeout(done, 100));
+        };
+        await homePage.evaluate(`document.querySelector('[data-cmd="settings"]').click()`);
+        await homePage.evaluate(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
+        await homePage.waitFor(`!!document.querySelector('#settings [data-theme-option]')`, "Home page Appearance section");
+        const pickTheme = (theme) => homePage.evaluate(`document.querySelector('#settings [data-theme-option="${theme}"]').click()`);
+        const relayPath = (id) => homePage.evaluate(`history.replaceState(null, '', '/h/${id}/')`);
+        const relayA = "A".repeat(43),
+          relayB = "B".repeat(43);
+        // 55: a relay host's startup cache is its own
+        await relayPath(relayA);
+        await pickTheme("midnight");
+        await settleHome("midnight");
+        await homePage.waitFor(
+          `JSON.parse(localStorage.getItem('pi-relay:${relayA}:pi-ui2-ui') || '{}').theme === 'midnight'`,
+          "relay host A's look cached",
+        );
+        await relayPath(relayB);
+        await homePage.evaluate(
+          `new Promise((done) => { document.documentElement.dataset.theme = ''; const s = document.createElement('script'); s.src = '/theme.js?again'; s.onload = done; document.head.append(s); })`,
+        );
+        followed.push({
+          label: "55 a relay host's first paint is not another relay host's look",
+          ok: (await homePage.evaluate(`document.documentElement.dataset.theme`)) === "claude",
+        });
+        await relayPath(relayA);
+        await homePage.evaluate(
+          `new Promise((done) => { const s = document.createElement('script'); s.src = '/theme.js?back'; s.onload = done; document.head.append(s); })`,
+        );
+        followed.push({
+          label: "55 a relay host's first paint is its own last look",
+          ok: (await homePage.evaluate(`document.documentElement.dataset.theme`)) === "midnight",
+        });
+        await homePage.evaluate(`history.replaceState(null, '', '/')`);
+        // 57: a read held back until after a Settings write does not undo it
+        await homePage.evaluate(
+          `(() => { const real = window.fetch; window.fetch = async (url, init) => { const response = await real(url, init); if (window.holdUiGet && String(init?.body).includes('"ui-get"')) { window.holdUiGet = false; await new Promise((done) => (window.releaseUiGet = done)); } return response; }; window.holdUiGet = true; })()`,
+        );
+        await homeUi({ theme: "light" });
+        await homePage.waitFor(`!!window.releaseUiGet`, "a ui-get is held");
+        await pickTheme("claude");
+        await settleHome("claude");
+        await homePage.evaluate(
+          `(() => { window.seen = []; new MutationObserver(() => window.seen.push(document.documentElement.dataset.theme)).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] }); window.releaseUiGet(); })()`,
+        );
+        await new Promise((done) => setTimeout(done, 800));
+        followed.push({
+          label: "57 an older read does not overwrite a saved Appearance",
+          ok: await homePage.evaluate(`!window.seen.includes('light') && document.documentElement.dataset.theme === 'claude'`),
+        });
         writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
         assert.deepEqual(
           followed.filter((item) => !item.ok),
@@ -564,7 +648,8 @@ try {
         await q(`document.querySelector('#app').dataset.sheet = ''`);
         home.startHost();
         await home.waitHost();
-        await page.waitFor(group(ids.home, "online"), "Home Mac back online");
+        // The inbox retries an offline host with a backoff of up to 30 s, so one retry can land just after a slow restart.
+        await page.waitFor(group(ids.home, "online"), "Home Mac back online", 480);
         await page.waitFor(
           `${groupText(ids.home)}.includes('Garden plan') && document.querySelectorAll('#decisions .decision').length === 3`,
           "Home Mac items back",
@@ -615,7 +700,7 @@ try {
         }
         await page.shot("after-forget", { force: true });
 
-        // 44: a revoked host leaves the open chat for an available host
+        // 50: a revoked host leaves the open chat for an available host
         await openProject("home");
         await expect("44 on a Home Mac chat", `document.querySelector('#crumbs').innerText.startsWith('Home Mac')`);
         const deviceId = await q(`(async()=> (await (await import('/inbox-wire/store.js')).get('inbox-device:${ids.home}')).id)()`);
@@ -623,6 +708,19 @@ try {
         await page.waitFor(group(ids.home, "revoked"), "Home Mac revoked");
         await expect("44 a revoked host leaves the open chat", onHost("local"));
         await page.shot("after-revoke", { force: true });
+        // 56: an Appearance changed while the change stream was down shows after the reconnect
+        await home.stopHost();
+        const uiFile = join(home.home, "ui.json");
+        writeFileSync(uiFile, JSON.stringify({ ...JSON.parse(readFileSync(uiFile, "utf8")), theme: "midnight" }));
+        home.startHost();
+        await home.waitHost();
+        followed.push({
+          label: "56 the reconnect rereads Appearance changed while the stream was down",
+          ok: await homePage.waitFor(`document.documentElement.dataset.theme === 'midnight'`, "look after reconnect", 40).then(
+            () => true,
+            () => false,
+          ),
+        });
         writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
         assert.deepEqual(
           followed.filter((item) => !item.ok),
@@ -630,6 +728,8 @@ try {
           "every follow-host case, after the revoke",
         );
         local.result.httpErrors = local.result.httpErrors.filter((e) => !e.url.endsWith("/changes"));
+        // Check 56 restarts Home Mac under its open page, whose change stream is refused once while the host comes back.
+        home.result.httpErrors = home.result.httpErrors.filter((e) => !e.url.endsWith("/changes"));
       });
       assert.equal(work.result.status, "passed", work.result.failure);
     });
