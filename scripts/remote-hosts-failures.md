@@ -78,3 +78,13 @@ Written before the code (owner report 2026-11-29: after opening a local chat fro
 41. The group menu's Settings or Host agent for another host opens the open chat's host, or reloads the page with a `?host=` that pins it. It opens that host's first project and then Settings or the Host agent; a host with no listed project says so instead of showing another host. The header picker of Settings and the Host agent does the same in place.
 42. A Settings form with unsaved input (a typed field, an unsaved tier edit) is redrawn by a switch and the input is lost. The page asks first; refusing keeps the open chat, the host and the input.
 43. The address keeps a `?host=` of a host that is no longer the open chat's host, so a reload or a copied link opens the wrong host. `?host=` always names the open chat's remote host and is absent for this machine; a `?host=` naming no saved host is dropped.
+
+# Appearance belongs to the local host
+
+Written before the code (owner decision 2026-11-29, `decisions/appearance-local-host`). Display settings (theme, font, chat text size, animations, hotkeys, panels, status line and its items, showThinking) are stored by the local host and never follow the open chat's host. `toolSummaries` stays per host and follows the open chat's host. This replaces cases 39 (Appearance part) and 43 (late `ui-get` for display fields) above.
+
+50. After a chat of a remote host opens, the page repaints with that host's theme, font, text size, hotkeys, panels or status line layout. Display settings always come from this machine's `ui` document, in both directions.
+51. Settings → Chat display shows `toolSummaries` of the previous host after a switch, or this machine's. It shows the open chat's host, and a change of it is written to that host only.
+52. A `ui-set` on a remote host (its Host agent, or another browser of it) changes this inbox's look. The remote host's display fields are ignored; its `ui` topic only refreshes `toolSummaries` while its chat is open.
+53. A display change made in Settings is written to a remote host, or a `toolSummaries` change is written to this machine while a remote chat is open.
+54. A page served only through a host (the phone path: no other local host) stops using that host's Appearance. The host serving the page is the page's local host.

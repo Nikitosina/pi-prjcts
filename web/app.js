@@ -43,7 +43,7 @@ import { mountNewProject } from "./new-project.js";
 // Settings, the Host agent and the status line run on `openHost()`, the open chat's host, and follow it through the `host` event;
 // project views use `projectHost`, which sends each request to the host that listed its project.
 const client = projectHost;
-const ui = mountUi(openHost);
+const ui = mountUi(localHost, openHost);
 const limits = mountLimits(openHost);
 const diskDetail = mountDiskDetail(openHost);
 const statusline = mountStatusline(openHost, ui, limits, diskDetail);
@@ -545,9 +545,11 @@ function signIn(message = "") {
     }
   });
 }
-/** Host frames of the open chat's host: approvals reach its drawer and ui_focus moves the page even while it is closed.
+/** Host frames of the open chat's host: approvals reach its drawer and ui_focus moves the page even while it is closed. Notices of the
+ * `ui` topic come from this machine and the open chat's host.
  * Project lists and approvals of every host are followed by their groups (web/hosts.js). */
 function openHostFrame(group, change) {
+  if (change.t === "topic" && change.topic === "ui") return void loadUi(group.client); // this machine's look, or the open chat's host's summaries
   if (group.client !== openHost()) return;
   if (change.t === "sync") {
     void loadApprovals();
@@ -556,8 +558,7 @@ function openHostFrame(group, change) {
   }
   if (change.t !== "topic") return;
   if (change.topic === "host-agent") emit("prompts-changed"); // Host agent prompt blocks, among its other changes
-  if (change.topic === "ui") void loadUi();
-  else if (change.topic === "limits")
+  if (change.topic === "limits")
     void loadLimits(); // which providers show, saved here or elsewhere; reads only
   else if (change.topic === "telegram")
     emit("telegram"); // the bot or its pairing; Settings → Notifications rereads

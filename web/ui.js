@@ -1,10 +1,11 @@
 // The host `ui` document (theme, font, animations, hotkeys, panels, status line and its items) through `ui-get` / `ui-set`, followed on host topic `ui`.
-// localStorage keeps the last copy only as the pre-paint cache (theme.js) and for a page that cannot reach the host.
-// `host()` is the open chat's host; a switch reads the new host's document, and writes still queued finish on their own host.
+// Display settings live on the local host, the one serving this page, and never follow the open chat; `toolSummaries` belongs to the open
+// chat's host. localStorage keeps the last local copy only as the pre-paint cache (theme.js) and for a page that cannot reach the host.
 import { setOverrides } from "./hotkeys.js";
 import { emit, fail, on, state } from "./state.js";
 
-export function mountUi(host) {
+/** `local` serves this page; `host()` is the open chat's host. */
+export function mountUi(local, host) {
   const DEFAULT_UI = {
     theme: "claude",
     font: "jetbrains-mono",
@@ -21,11 +22,11 @@ export function mountUi(host) {
       enabled: true,
     })),
   };
-  const cacheKey = () => host().storagePrefix + "pi-ui2-ui";
+  const LOCAL = local.storagePrefix + "pi-ui2-ui";
 
-  function local() {
+  function cached() {
     try {
-      return JSON.parse(localStorage.getItem(cacheKey()) || "null");
+      return JSON.parse(localStorage.getItem(LOCAL) || "null");
     } catch {
       return null;
     }
@@ -41,93 +42,155 @@ export function mountUi(host) {
       statusItems: Array.isArray(ui?.statusItems) ? ui.statusItems : DEFAULT_UI.statusItems,
     };
   }
-  function apply(ui) {
+  /** A remote host's answer is data: anything but a flag and a `provider/model` string is dropped. */
+  function remoteSummaries(ui) {
+    const { enabled, model } = ui?.toolSummaries ?? {};
+    return {
+      enabled: enabled === true,
+      model: typeof model === "string" && model.length <= 200 && /^[^/]+\/.+$/.test(model) ? model : null,
+    };
+  }
+  const away = () => host() !== local;
+  let display = null, // this machine's document
+    summaries = null; // the open chat's host's tool summaries while it is another host; null before they are read
+  let chatDisplay = "";
+
+  /** Paints what the page shows: this machine's display settings, and the open chat's host's tool summaries. */
+  function apply({ repaint }) {
+    if (!display) return;
+    const ui = { ...display, toolSummaries: away() ? (summaries ?? DEFAULT_UI.toolSummaries) : display.toolSummaries };
     state.ui = ui;
-    try {
-      localStorage.setItem(cacheKey(), JSON.stringify(ui)); // also the pre-paint cache read by theme.js
-    } catch {}
-    window.piUi2Boot.apply(ui);
-    const app = document.querySelector("#app");
-    app.dataset.list = ui.panels.list ? "1" : "0";
-    app.dataset.context = ui.panels.context ? "1" : "0";
-    app.dataset.statusline = ui.statusLine ? "1" : "0";
-    setOverrides(ui.hotkeys);
+    if (repaint) {
+      try {
+        localStorage.setItem(LOCAL, JSON.stringify(display)); // also the pre-paint cache read by theme.js
+      } catch {}
+      window.piUi2Boot.apply(display);
+      const app = document.querySelector("#app");
+      app.dataset.list = ui.panels.list ? "1" : "0";
+      app.dataset.context = ui.panels.context ? "1" : "0";
+      app.dataset.statusline = ui.statusLine ? "1" : "0";
+      setOverrides(ui.hotkeys);
+    }
     emit("ui", ui);
-    const display = JSON.stringify([ui.showThinking, ui.toolSummaries]);
-    if (display !== chatDisplay) {
-      chatDisplay = display;
+    const shown = JSON.stringify([ui.showThinking, ui.toolSummaries]);
+    if (shown !== chatDisplay) {
+      chatDisplay = shown;
       emit("chat-display", ui); // transcripts redraw; turning summaries on needs a read, since the host hides them while off
     }
   }
-  let chatDisplay = "";
 
-  /** Reads the host's settings. A change notice that arrives while this page still has writes queued is left to the last write's
-   * answer, which carries the host's full settings. */
-  async function loadUi() {
-    if (queued) return;
-    await readUi();
+  /** Reads the settings a host notice is about: this machine's document, or the open chat's host's tool summaries. A notice that arrives
+   * while this page still has writes queued is left to the last write's answer, which carries the host's full settings. */
+  async function loadUi(source = local) {
+    if (source === local) {
+      if (!queued) await readDisplay();
+    } else if (source === host()) await readSummaries();
+  }
+  async function readDisplay() {
+    const result = await local.call("ui-get").catch((error) => {
+      fail(error);
+      return null;
+    });
+    if (result) {
+      state.uiRevision = result.revision;
+      display = normalize(result.ui);
+      apply({ repaint: true });
+    } else if (!display) {
+      display = normalize(cached());
+      apply({ repaint: true });
+    }
   }
   let reads = 0; // only the newest read lands: A → B → A must not end on the first read of A
-  async function readUi() {
+  async function readSummaries() {
     const target = host(),
       mine = ++reads;
+    if (target === local) {
+      summaries = null;
+      return apply({ repaint: false });
+    }
     const result = await target.call("ui-get").catch((error) => {
       fail(error);
       return null;
     });
-    if (target !== host() || mine !== reads) return;
-    if (result) {
-      state.uiRevision = result.revision;
-      apply(normalize(result.ui));
-    } else if (!state.ui) apply(normalize(local()));
+    if (!result || target !== host() || mine !== reads) return;
+    summaries = remoteSummaries(result.ui);
+    apply({ repaint: false });
   }
   let writing = Promise.resolve(),
     queued = 0,
-    epoch = 0; // bumped by a host switch: an earlier write answers only its own host
-  /** Applies the patch at once, then writes it to the host; a stale revision re-reads and retries once. Resolves true when the
-   * host kept it. While later writes wait, the page keeps its own copy: the host's answer predates them and would undo them. */
+    summaryWriting = Promise.resolve();
+  /** Applies the patch at once, then writes it: display settings to this machine, tool summaries to the open chat's host. A stale
+   * revision re-reads and retries once. Resolves true when the host kept it. While later writes wait, the page keeps its own copy: the
+   * host's answer predates them and would undo them. */
   function setUi(patch) {
-    const next = normalize({
-      ...state.ui,
-      ...patch,
-      panels: { ...state.ui.panels, ...(patch.panels ?? {}) },
-      toolSummaries: { ...state.ui.toolSummaries, ...(patch.toolSummaries ?? {}) },
+    const { toolSummaries, ...rest } = patch;
+    const remote = toolSummaries && away() ? host() : null;
+    display = normalize({
+      ...display,
+      ...rest,
+      panels: { ...display.panels, ...(rest.panels ?? {}) },
+      toolSummaries: { ...display.toolSummaries, ...(remote ? {} : (toolSummaries ?? {})) },
     });
-    apply(next);
+    if (remote) summaries = { ...(summaries ?? DEFAULT_UI.toolSummaries), ...toolSummaries };
+    apply({ repaint: true });
+    const written = [];
+    if (Object.keys(rest).length || (toolSummaries && !remote)) written.push(writeDisplay(remote ? rest : patch));
+    if (remote) written.push(writeSummaries(remote, toolSummaries));
+    return Promise.all(written).then((results) => results.every(Boolean));
+  }
+  function writeDisplay(patch) {
     queued++;
-    const target = host(),
-      at = epoch,
-      current = () => at === epoch;
     const done = writing.then(async () => {
-      let revision = current() ? state.uiRevision : (await target.call("ui-get")).revision;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const result = await target.call("ui-set", { revision, patch });
-          if (!current()) return true;
+          const result = await local.call("ui-set", { revision: state.uiRevision, patch });
           state.uiRevision = result.revision;
-          if (queued === 1) apply(normalize(result.ui));
+          if (queued === 1) {
+            display = normalize(result.ui);
+            apply({ repaint: true });
+          }
           return true;
         } catch (error) {
           if (attempt || !/revision/i.test(error.message)) {
             fail(error);
-            if (current()) await readUi(); // show what the host kept, not the refused change
+            await readDisplay(); // show what the host kept, not the refused change
             return false;
           }
-          revision = (await target.call("ui-get")).revision;
-          if (current()) state.uiRevision = revision;
+          state.uiRevision = (await local.call("ui-get")).revision;
         }
       }
     });
-    writing = done.catch(() => false).finally(() => current() && queued--);
+    writing = done.catch(() => false).finally(() => queued--);
+    return done;
+  }
+  /** Tool summaries are written to the host that was open when they changed, whichever host is open when the write runs. */
+  function writeSummaries(target, patch) {
+    const done = summaryWriting.then(async () => {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        try {
+          const { revision } = await target.call("ui-get");
+          const result = await target.call("ui-set", { revision, patch: { toolSummaries: patch } });
+          if (target === host()) {
+            summaries = remoteSummaries(result.ui);
+            apply({ repaint: false });
+          }
+          return true;
+        } catch (error) {
+          if (attempt || !/revision/i.test(error.message)) {
+            fail(error);
+            if (target === host()) await readSummaries();
+            return false;
+          }
+        }
+      }
+    });
+    summaryWriting = done.catch(() => false);
     return done;
   }
   on("host", () => {
-    epoch++;
-    queued = 0;
-    state.uiRevision = null;
-    // The new host's last copy, or the defaults, at once: nothing of the previous host's document stays while the read runs or after it fails.
-    apply(normalize(local()));
-    void readUi();
+    summaries = null;
+    apply({ repaint: false });
+    void readSummaries();
   });
   // System theme follows the OS while the page is open.
   window.piUi2Boot.dark.addEventListener("change", () => state.ui && window.piUi2Boot.apply(state.ui));
