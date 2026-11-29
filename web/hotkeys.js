@@ -135,6 +135,12 @@ export function captureNext() {
     capture = resolve;
   });
 }
+/** Ends a pending capture without a key, so its caller stops waiting when its page goes away. */
+export function cancelCapture() {
+  const done = capture;
+  capture = null;
+  done?.(null);
+}
 export function typing(target) {
   return target instanceof HTMLElement && (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName));
 }

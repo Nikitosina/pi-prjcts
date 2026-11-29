@@ -1,10 +1,10 @@
 // Bottom status line: built-in items drawn in the order and visibility of the host `ui` document's `statusItems`
-// (Settings → Status line, or the Host agent's ui_set). `statusLine: false` hides the whole bar (ui.js).
+// (Settings → Status line, or the Host agent's ui_set). `statusLine: false` hides the whole bar (ui.js). `host()` is the open chat's host.
 import { esc, shortModel, tokens, usd } from "./format.js";
 import { on, state } from "./state.js";
 import { drawLimitDetail, limitDetailFor, limitSummary } from "./limit-detail.js";
 
-export function mountStatusline(client, ui, limitsModule, disk_detail) {
+export function mountStatusline(host, ui, limitsModule, disk_detail) {
   const { DEFAULT_UI } = ui;
   const { limitShown, refreshLimits } = limitsModule;
   const { drawDiskDetail } = disk_detail;
@@ -130,8 +130,9 @@ export function mountStatusline(client, ui, limitsModule, disk_detail) {
   }
   async function loadMachine() {
     if (document.hidden) return;
-    const loaded = await client.call("machine-status").catch(() => null);
-    if (loaded && typeof loaded === "object") {
+    const target = host();
+    const loaded = await target.call("machine-status").catch(() => null);
+    if (loaded && typeof loaded === "object" && target === host()) {
       machineStatus = loaded;
       fillMachine();
     }
@@ -167,6 +168,11 @@ export function mountStatusline(client, ui, limitsModule, disk_detail) {
   }
   on("ui", paintStatusLine);
   on("limits", paintStatusLine);
+  on("host", () => {
+    machineStatus = null;
+    fillMachine();
+    void loadMachine();
+  });
   document.querySelector("#statusline").addEventListener("click", (event) => {
     if (event.target.closest("[data-limits-refresh]")) void refreshLimits();
   });

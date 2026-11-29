@@ -1,32 +1,15 @@
-import { localHost, pairingEntry, remoteHost } from "./api.js";
-import { forgetGroup } from "./hosts.js";
+import { localHost, pairingEntry } from "./api.js";
+import { forgetGroup, groups, openHost } from "./hosts.js";
 import { emit, fail } from "./state.js";
 
 const inbox = () => location.hostname === "127.0.0.1";
-export async function hostForPage() {
-  const id = new URL(location.href).searchParams.get("host");
-  if (!inbox() || !id) return localHost;
-  const entry = (await localHost.call("inbox-hosts")).find((item) => item.hostId === id);
-  if (!entry) {
-    location.replace("/");
-    throw Error("Unknown host");
-  }
-  return remoteHost(entry);
-}
 /** Remote hosts saved in the local home; none outside the local inbox (the relay PWA serves one host). */
 export async function savedHosts() {
   if (!inbox()) return [];
   return localHost.call("inbox-hosts").catch((error) => (console.warn(error), []));
 }
-/** The page with Settings or the Host agent (`view`) opened for `host`; the selected project and chat stay. */
-function adminUrl(host, view) {
-  const url = new URL(location.href);
-  host?.hostId ? url.searchParams.set("host", host.hostId) : url.searchParams.delete("host");
-  view ? url.searchParams.set("panel", view) : url.searchParams.delete("panel");
-  return url;
-}
-/** The host chosen for Settings and the Host agent, in their own header. Switching reloads the page for that host. */
-export async function hostSwitcher(container, selected = localHost, view = "settings") {
+/** The open chat's host in the header of Settings or the Host agent (`view`). Picking another host opens its first project in place. */
+export async function hostSwitcher(container, view) {
   if (!inbox()) return;
   const entries = await localHost.call("inbox-hosts");
   if (!entries.length || !container.isConnected) return;
@@ -34,16 +17,18 @@ export async function hostSwitcher(container, selected = localHost, view = "sett
   picker.className = "host-picker";
   picker.setAttribute("aria-label", "Host");
   picker.append(new Option("This machine", ""));
-  for (const entry of entries) picker.append(new Option(entry.name, entry.hostId, false, entry.hostId === selected.hostId));
-  picker.onchange = () =>
-    location.assign(
-      adminUrl(
-        entries.find((e) => e.hostId === picker.value),
-        view,
-      ),
-    );
+  for (const entry of entries) picker.append(new Option(entry.name, entry.hostId));
+  picker.value = openHost().hostId ?? "";
+  picker.onchange = () => {
+    const group = groups.find((item) => (item.entry?.hostId ?? "") === picker.value);
+    if (group) emit("open-host", { group, view });
+  };
   container.hidden = false;
   container.replaceChildren(picker);
+}
+/** Every host picker shows the open chat's host again: after a switch, or a switch that did not happen. */
+export function paintHostPickers() {
+  for (const picker of document.querySelectorAll("select.host-picker")) picker.value = openHost().hostId ?? "";
 }
 
 let menu = null;
@@ -75,13 +60,18 @@ export function openHostMenu({ group, button }) {
     node.onclick = run;
     menu.append(node);
   };
-  const host = group.entry ? { hostId: group.entry.hostId } : null;
   item(`New project on ${group.name}`, () => {
     closeHostMenu();
     emit("new-project", { group });
   });
-  item("Settings", () => location.assign(adminUrl(host, "settings")));
-  item("Host agent", () => location.assign(adminUrl(host, "agent")));
+  for (const [label, view] of [
+    ["Settings", "settings"],
+    ["Host agent", "agent"],
+  ])
+    item(label, () => {
+      closeHostMenu();
+      emit("open-host", { group, view });
+    });
   if (group.entry)
     item(
       "Forget host…",
@@ -89,8 +79,7 @@ export function openHostMenu({ group, button }) {
         closeHostMenu();
         if (!confirm(`Forget ${group.name} on this machine?`)) return;
         try {
-          await forgetGroup(group);
-          if (new URL(location.href).searchParams.get("host") === group.entry.hostId) location.assign(adminUrl(null));
+          await forgetGroup(group); // a selected project of that host gives way to the first one still listed (app.js)
         } catch (error) {
           fail(error);
         }
@@ -170,7 +159,9 @@ export function addHostControl(container) {
           }
         }
       });
-      location.assign(adminUrl(null));
+      const url = new URL(location.href);
+      url.searchParams.delete("panel");
+      location.assign(url);
     } catch (problem) {
       error.textContent = problem.message;
     } finally {

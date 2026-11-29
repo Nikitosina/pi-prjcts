@@ -22,15 +22,17 @@ import { mountPrompts } from "./prompts.js";
 import { mountSettings } from "./settings.js";
 import { mountHostagent } from "./hostagent.js";
 import { mountPalette } from "./palette.js";
-import { closeHostMenu, hostForPage, hostMenuOpen, hostSwitcher, openHostMenu, savedHosts } from "./host-switcher.js";
+import { closeHostMenu, hostMenuOpen, hostSwitcher, openHostMenu, paintHostPickers, savedHosts } from "./host-switcher.js";
 import {
   groupOf,
   groups,
+  HostState,
   hostOf,
   loadAllProjects,
   loadProjects,
   onHostFrame,
   online,
+  openHost,
   projectHost,
   remoteGroups,
   startHosts,
@@ -38,19 +40,13 @@ import {
 import { mountDecisions } from "./decisions.js";
 import { mountNewProject } from "./new-project.js";
 
-// `admin` is the host of Settings, the Host agent and the status line, chosen in their header; project views use `projectHost`,
-// which sends each request to the host that listed its project.
-const admin = await hostForPage().catch((error) => {
-  if (error.status !== 401) throw error;
-  signIn("Open the local inbox link to sign in.");
-  // Sign-in reloads this bookmark. Never mount local views as a fallback for a remote host.
-  return new Promise(() => {});
-});
+// Settings, the Host agent and the status line run on `openHost()`, the open chat's host, and follow it through the `host` event;
+// project views use `projectHost`, which sends each request to the host that listed its project.
 const client = projectHost;
-const ui = mountUi(admin);
-const limits = mountLimits(admin);
-const diskDetail = mountDiskDetail(admin);
-const statusline = mountStatusline(admin, ui, limits, diskDetail);
+const ui = mountUi(openHost);
+const limits = mountLimits(openHost);
+const diskDetail = mountDiskDetail(openHost);
+const statusline = mountStatusline(openHost, ui, limits, diskDetail);
 const tree = mountTree(client);
 const decisions = mountDecisions();
 mountNewProject();
@@ -62,9 +58,9 @@ const plugins = mountPlugins(client);
 mountSidebar(client);
 const review = mountReview(client);
 const workers = mountWorkers(client, chat, media);
-const prompts = mountPrompts(client, admin);
-const settings = mountSettings(admin, client, ui, statusline, prompts, limits, plugins);
-const hostagent = mountHostagent(admin, chat, media);
+const prompts = mountPrompts(openHost);
+const settings = mountSettings(openHost, client, ui, statusline, prompts, limits, plugins);
+const hostagent = mountHostagent(openHost, chat, media);
 const palette = mountPalette(client);
 const { loadUi, setUi } = ui;
 const { paintStatusLine } = statusline;
@@ -75,7 +71,7 @@ const { currentChat, loadChat, questionChat, stopTurn, toggleSteer } = chat;
 const { closeReview, renderReview } = review;
 const { reviewEntries, closeMergeDialog, loadJobs, loadSide, mergeDialogOpen, renderWorker } = workers;
 const { refreshRecentMemory, renderMemoryEntry, renderMemoryList } = memory;
-const { closeSettings, openSettings, SECTIONS, settingsBack, settingsOpen, showSection } = settings;
+const { closeSettings, mayRedrawSettings, openSettings, SECTIONS, settingsBack, settingsOpen, showSection } = settings;
 const {
   isOpen: drawerOpen,
   loadApprovals,
@@ -100,30 +96,37 @@ let changes = null;
 
 // ---------------------------------------------------------------------------------------------------------------- selection
 
-async function select(projectId, chatId = "main", { keepFocus = false, host: preferred = null } = {}) {
+/** Opens a chat; false when nothing was selected (an unknown project, or unsaved Settings input the owner kept). `force` is for a host that
+ * is gone: its Settings cannot save anything any more, so nothing asks. */
+async function select(projectId, chatId = "main", { keepFocus = false, host: preferred = null, force = false } = {}) {
   const host = hostOf(projectId, preferred ?? state.host);
-  if (!projectId || !host) return;
+  if (!projectId || !host) return false;
   const sameProject = projectId === state.projectId && host === state.host;
   if (sameProject && chatId === state.chatId && state.view) {
     if (!keepFocus) leaveFocus();
-    return;
+    return true;
   }
-  state.generation++;
+  if (!force && !mayRedrawSettings()) return false;
+  const switching = host !== openHost();
+  const gen = ++state.generation;
   state.host = host;
   state.projectId = projectId;
   state.chatId = chatId;
   state.view = null;
   if (!keepFocus) showChat();
+  if (switching) emit("host", host);
   emit("select", { projectId, chatId });
   const url = new URL(location.href);
   url.searchParams.set("project", projectId);
   chatId === "main" ? url.searchParams.delete("chat") : url.searchParams.set("chat", chatId);
+  host.hostId ? url.searchParams.set("host", host.hostId) : url.searchParams.delete("host");
   history.replaceState(null, "", url);
   markSeen(projectId, chatId);
   renderTree();
   paintCrumbs();
   if (!sameProject) watch(projectId, host);
   await refreshAll();
+  return gen === state.generation;
 }
 /** The selected project's change stream, on its own host; a host coming back online opens it again at once. */
 function watch(projectId, host) {
@@ -156,9 +159,13 @@ on("hosts", () => {
   document.querySelector(".list-head").hidden = remoteGroups();
   if (
     state.projectId &&
-    !groups.some((group) => group.client === state.host && group.projects.some((item) => item.id === state.projectId))
+    !groups.some(
+      (group) =>
+        group.client === state.host && group.state !== HostState.Revoked && group.projects.some((item) => item.id === state.projectId),
+    )
   ) {
-    if (state.projects[0]) void select(state.projects[0].id, "main");
+    const next = groups.find((group) => group.client && group.state !== HostState.Revoked && group.projects[0]);
+    if (next) void select(next.projects[0].id, "main", { force: true, host: next.client });
     else {
       const url = new URL(location.href);
       url.searchParams.delete("project");
@@ -433,18 +440,25 @@ on("leave-focus", () => {
   paintCrumbs();
 });
 
-const hostHint = (projectId, kind) => (remoteGroups() ? `${kind} · ${groupOf(hostOf(projectId))?.name ?? ""}` : kind);
+const hostHint = (group, kind) => (remoteGroups() ? `${kind} · ${group.name ?? ""}` : kind);
 setPaletteSource(() => [
   ...reviewEntries(),
-  ...state.projects.flatMap((item) => [
-    { id: `p:${item.id}`, label: item.name, hint: hostHint(item.id, "project"), run: () => void select(item.id, "main") },
-    {
-      id: `m:${item.id}`,
-      label: `${item.name} › Memory`,
-      hint: hostHint(item.id, "memory"),
-      run: () => void select(item.id, "main").then(() => emit("open", { kind: "memory" })),
-    },
-  ]),
+  ...groups
+    .filter((group) => group.client && online(group))
+    .flatMap((group) =>
+      group.projects.flatMap((item) => {
+        const open = () => select(item.id, "main", { host: group.client });
+        return [
+          { id: `p:${group.key}:${item.id}`, label: item.name, hint: hostHint(group, "project"), run: () => void open() },
+          {
+            id: `m:${group.key}:${item.id}`,
+            label: `${item.name} › Memory`,
+            hint: hostHint(group, "memory"),
+            run: () => void open().then((opened) => opened && emit("open", { kind: "memory" })),
+          },
+        ];
+      }),
+    ),
   ...visibleChats().map((chat) => ({
     id: `c:${chat.id}`,
     label: `${project()?.name ?? ""} › ${chat.title}`,
@@ -531,10 +545,10 @@ function signIn(message = "") {
     }
   });
 }
-/** Host frames of the Settings and Host agent host: approvals reach its drawer and ui_focus moves the page even while it is closed.
+/** Host frames of the open chat's host: approvals reach its drawer and ui_focus moves the page even while it is closed.
  * Project lists and approvals of every host are followed by their groups (web/hosts.js). */
-function adminFrame(group, change) {
-  if (group.client !== admin) return;
+function openHostFrame(group, change) {
+  if (group.client !== openHost()) return;
   if (change.t === "sync") {
     void loadApprovals();
     if (drawerOpen()) void loadHostAgent();
@@ -558,34 +572,26 @@ async function start() {
   paintHints();
   paintStatusLine();
   if (!token) return signIn();
-  // Forgotten in another tab: this page's Settings host is gone, so the page returns to the local host.
-  admin.addEventListener?.("statechange", () => {
-    if (admin.state !== "forgotten") return;
-    const url = new URL(location.href);
-    url.searchParams.delete("host");
-    url.searchParams.delete("panel");
-    location.replace(url);
-  });
-  void hostSwitcher(document.querySelector("#agent-host"), admin, "agent").catch(fail);
   try {
     await localHost.call("list");
   } catch (error) {
     return signIn(error.status === 401 ? "This link's token is no longer valid. Copy the current inbox link." : error.message);
   }
-  void loadUi(); // a remote Settings host may be slow; the local sidebar must not wait for it
-  onHostFrame(adminFrame);
+  void loadUi();
+  onHostFrame(openHostFrame);
   const remotes = startHosts(await savedHosts());
+  void hostSwitcher(document.querySelector("#agent-host"), "agent").catch(fail);
   await loadProjects(groups[0]);
   const url = new URL(location.href);
   const wanted = url.searchParams.get("project");
-  // A bookmarked remote project waits for its host's first connection, a bounded time; the local group is already drawn.
-  if (((wanted && !hostOf(wanted)) || !admin.local) && remoteGroups())
+  const named = groups.find((group) => group.entry && group.entry.hostId === url.searchParams.get("host")) ?? null;
+  // A bookmarked remote project or host waits for its host's first connection, a bounded time; the local group is already drawn.
+  if (((wanted && !hostOf(wanted)) || named) && remoteGroups())
     await Promise.race([remotes, new Promise((done) => setTimeout(done, 8000))]);
-  // Settings and the Host agent of a remote host open with that host's project selected, so project sections match the header.
-  const adminGroup = groupOf(admin);
-  const first =
-    hostOf(wanted) && (admin.local || hostOf(wanted) === admin) ? wanted : (adminGroup?.projects[0]?.id ?? state.projects[0]?.id);
-  if (first) await select(first, first === wanted ? (url.searchParams.get("chat") ?? "main") : "main");
+  // `?host=` names the open chat's host: without a project it lists, its first project opens; a project it does not list opens on
+  // the host that lists it, and select() writes that host back to the address.
+  const first = hostOf(wanted) ? wanted : (named?.projects[0]?.id ?? state.projects[0]?.id);
+  if (first) await select(first, first === wanted ? (url.searchParams.get("chat") ?? "main") : "main", { host: named?.client });
   else document.body.dataset.ready = "1";
   const panel = url.searchParams.get("panel");
   if (panel === "settings") openSettings();
@@ -605,5 +611,20 @@ on("open-question", async ({ projectId, host, entry }) => {
   document.querySelector(entry ? `#questions [data-entry="${CSS.escape(entry)}"] textarea` : "#questions textarea")?.focus();
 });
 on("host-menu", openHostMenu);
+on("host", paintHostPickers);
+/** Settings or the Host agent of a host (its group menu or a header picker): its first project opens unless one of its chats is
+ * open, so both show the open chat's host. */
+on("open-host", async ({ group, view }) => {
+  if (group.client !== openHost()) {
+    const first = online(group) ? group.projects[0] : null;
+    if (!first) {
+      paintHostPickers();
+      return toast(online(group) ? `${group.name} has no project to open yet.` : `${group.name} is not online.`);
+    }
+    if (!(await select(first.id, "main", { host: group.client }))) return paintHostPickers();
+  }
+  if (view === "agent") toggleHostAgent(true);
+  else if (!settingsOpen()) openSettings(); // open Settings already followed the switch; a second paint would drop what was typed since
+});
 addEventListener("pagehide", () => changes?.stop());
 void start();
