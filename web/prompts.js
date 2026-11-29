@@ -6,8 +6,8 @@
 import { esc, tokens } from "./format.js";
 import { state } from "./state.js";
 
-// The Host agent's own prompt lives on the host chosen in Settings (`admin`); every other profile belongs to the selected project's host.
-export function mountPrompts(client, admin) {
+// The Host agent's own prompt lives on the open chat's host (`host()`); every other profile belongs to the selected project's host.
+export function mountPrompts(client, host) {
   const estimate = (text) => Math.ceil(text.length / 4);
   const narrow = matchMedia("(max-width: 760px)");
   const OBJECTIVE = "objective"; // the Project instructions row; never a block id (built-ins are named, customs are `custom:<slug>`)
@@ -15,7 +15,7 @@ export function mountPrompts(client, admin) {
 
   // ---------------------------------------------------------------------------------------------------------------- host
 
-  const clientFor = (target) => (target === "host" ? admin : client);
+  const clientFor = (target) => (target === "host" ? host() : client);
   const where = (target) => (target === "host" ? {} : { projectId: state.projectId });
   /** The whole ordered list with the revision it was read at. A built-in sends text only when it differs from its default. */
   const saveBlocks = (target, revision, blocks) =>

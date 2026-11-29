@@ -5,8 +5,9 @@ import { ago, clip, esc, oneLine, shortModel, size, tokens, usd } from "./format
 import { bindings, captureNext, conflicts, display, paintHints, DEFAULTS } from "./hotkeys.js";
 import { emit, inline, on, stale, state, toast } from "./state.js";
 
-// `client` is the host chosen in the header (host sections); `project` sends project sections to the host of the selected project.
-export function mountSettings(client, project, ui, statusline, promptView, limits, pluginView) {
+// `host()` is the open chat's host (host sections); `project` sends project sections to the host of the selected project. Each host
+// section binds the host it was drawn for; a host switch redraws Settings.
+export function mountSettings(host, project, ui, statusline, promptView, limits, pluginView) {
   const { setUi } = ui;
   const { STATUS_ITEMS } = statusline;
   const { promptSection } = promptView;
@@ -46,6 +47,7 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     paintGen = 0,
     prompts = null, // the open Prompt section: back() for Esc, refresh() for writes from elsewhere
     back = null, // another open section's own Esc step (an inline edit); true when it stepped back
+    unsaved = null, // the open section's own check for edits not saved yet (Model tiers), beside its typed fields
     unmount = null; // the open Plugins section's plugin sections, unmounted before a repaint and when Settings closes
 
   const settingsOpen = () => dialog.open;
@@ -71,6 +73,18 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     dialog.querySelector(`nav [data-section="${id}"]`)?.focus();
     return true;
   }
+  const TYPED = new Set(["text", "password", "number", "email", "url", "tel", "textarea"]);
+  /** Input the owner typed or edited in the open section and has not saved. The Prompt editor keeps its drafts itself (prompts.js). */
+  function hasUnsaved() {
+    if (unsaved?.()) return true;
+    if (section === "prompt") return false;
+    return [...dialog.querySelectorAll(".settings-body input, .settings-body textarea")].some(
+      (field) => TYPED.has(field.type) && !field.disabled && field.value !== field.defaultValue,
+    );
+  }
+  /** A selection redraws open Settings, on another host too: unsaved input asks first. False keeps the open chat and the input. */
+  const mayRedrawSettings = () =>
+    !dialog.open || !hasUnsaved() || confirm("Settings has changes that are not saved. Discard them and switch?");
   on("select", () => dialog.open && paint());
   dialog.addEventListener("cancel", (event) => event.preventDefault()); // Esc goes through the hotkey registry (leave-focus)
   // The close event is queued: a dialog reopened since then keeps the section it just painted.
@@ -102,6 +116,7 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     if (profile === "host" && section !== "prompt") profile = "coordinator";
     prompts = null;
     back = null;
+    unsaved = null;
     leaveSection();
     const scope = current.profile && profile === "host" ? "host" : current.scope;
     const tabs = section === "prompt" ? [...PROFILES, { id: "host", label: "Host agent" }] : PROFILES;
@@ -121,7 +136,7 @@ export function mountSettings(client, project, ui, statusline, promptView, limit
     dialog.innerHTML = `<div class="settings-shell"><nav aria-label="Settings sections">${nav}<p class="nav-foot muted small"><kbd>Esc</kbd> close · letters jump</p></nav><section class="settings-main"><header class="settings-head"><h1>${esc(current.label)}</h1>${scope === "project" ? `<span class="scope project">Project · ${esc(clip(projectName, 30))}</span>` : `<span class="scope host">Host</span>`}<span class="settings-status inline-status" role="status" aria-live="polite"></span><span class="grow"></span><button type="button" class="icon-btn" data-cmd="settings" aria-label="Close settings">✕</button></header>${current.profile ? `<div class="profiles" role="tablist" aria-label="Profile">${tabs.map((item) => `<button type="button" role="tab" data-profile="${item.id}" aria-selected="${item.id === profile}">${item.label}</button>`).join("")}</div>` : ""}<div class="settings-body"><p class="loading-line">Loading…</p></div></section></div>`;
     const switcher = document.createElement("span");
     dialog.querySelector(".settings-head h1").after(switcher);
-    void hostSwitcher(switcher, client, "settings").catch(sayFail);
+    void hostSwitcher(switcher, "settings").catch(sayFail);
     paintHints(dialog);
     // A status said just before a repaint (a save redraws the section) stays visible in the new header.
     if (said && said.section === section && Date.now() - said.at < 3000) inline(dialog.querySelector(".settings-status"), said.text, said);
@@ -586,6 +601,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   on("connection", (up) => {
     if (!up) hostCatalog = null;
   });
+  on("host", () => (hostCatalog = null));
   on("plugins-changed", () => void pluginsRefresh?.().catch(() => {}));
 
   /** Every plugin the host loaded, and the settings sections plugins provide for this project (web/plugins.js). */
@@ -868,12 +884,14 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   // ---------------------------------------------------------------------------------------------------------------- Host
 
   async function tiersSection(body, alive) {
+    const client = host();
     const data = await client.call("tiers-get");
     if (!alive()) return;
     const catalog = new Map(data.catalog.map((item) => [item.ref, item]));
     let tiers = structuredClone(data.tiers),
       search = { t: -1, q: "" };
     const dirty = () => JSON.stringify(tiers) !== JSON.stringify(data.tiers);
+    unsaved = dirty;
     const price = (item) =>
       `${tokens(item.contextWindow)}${Number.isFinite(item.inputCost) ? ` · ${usd(item.inputCost)}/${usd(item.outputCost)} per M` : ""}`;
     const matches = (tier) => {
@@ -1104,6 +1122,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   }
   /** Thinking and tool summaries in every transcript: chats, workers and the Host agent. Both change only what this page draws. */
   async function chatDisplay(body, alive) {
+    const client = host();
     const [tiers, usage] = await Promise.all([client.call("tiers-get"), client.call("tool-summaries-usage").catch(() => null)]);
     if (!alive()) return;
     const draw = () => {
@@ -1258,6 +1277,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   /** Browser alerts, and the host's one Telegram bot (scripts/telegram-failures.md 43-45). The token goes in once and never comes back;
    * pairing finished in Telegram reaches this page on host topic `telegram`, so nothing polls. */
   async function notifications(body, alive) {
+    const client = host();
     let telegram = await client.call("telegram-snapshot").catch((error) => ({ error: error.message }));
     if (!alive()) return;
     const permission = "Notification" in window ? Notification.permission : "unsupported";
@@ -1352,6 +1372,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
   /** Remote devices (scripts/remote-settings-failures.md R1-R10). Pairing, rename and revoke happen only on this machine (src/web.ts
    * LOCAL_ONLY); a paired device sees the list. Status, devices and pairing changes arrive on host topic `remote`, so nothing polls. */
   async function remote(body, alive) {
+    const client = host();
     // The relay bootstrap labels a page it serves with its host (relay/bootstrap/host-page.js); a local page has no label.
     const local = client.local && document.documentElement.dataset.remoteHost === undefined;
     let status = {},
@@ -1508,6 +1529,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     });
   }
   async function deploy(body, alive) {
+    const client = host();
     const snap = await client.call("deploy-snapshot").catch((error) => ({ error: error.message }));
     if (!alive()) return;
     body.innerHTML = `${line("Self-deploys of pi-prjcts, also every night in the window.", "A deploy does not wait for idle projects: running tool calls get 10 s, then every agent continues after the restart.")}<div class="field-row"><span class="label">Window</span><span class="mono">${esc(snap.settings ? `${snap.settings.startHour}:00–${snap.settings.endHour}:00${snap.settings.idle ? " · nightly" : ""}${snap.settings.branch ? ` · follows origin/${snap.settings.branch}` : ""}` : (snap.error ?? ""))}</span><span class="badge ${snap.running ? "t-work" : ""}">${snap.running ? "deploying" : "idle"}</span></div>`;
@@ -1563,5 +1585,5 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     });
   }
 
-  return { SECTIONS, settingsOpen, openSettings, closeSettings, settingsBack, showSection };
+  return { SECTIONS, settingsOpen, openSettings, closeSettings, settingsBack, showSection, mayRedrawSettings };
 }

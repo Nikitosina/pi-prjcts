@@ -1,5 +1,6 @@
-// Multi-host inbox stage 3 (scripts/remote-hosts-failures.md, 21–37): one sidebar grouped by host, the shared Decision inbox,
-// answers routed to the item's own host, per-host live state, host menus and the unchanged single-host page.
+// Multi-host inbox stage 3 (scripts/remote-hosts-failures.md, 21–43): one sidebar grouped by host, the shared Decision inbox,
+// answers routed to the item's own host, per-host live state, host menus, the unchanged single-host page, and Settings, the Host agent
+// and the status line on the open chat's host.
 import { fork } from "node:child_process";
 import { once } from "node:events";
 import assert from "node:assert/strict";
@@ -22,15 +23,40 @@ const handler =
     return say(`${host} replies to ${user.slice(0, 40)}`);
   };
 
+// Each host reads its own machine readout and subscription reading, so the status line names the host it reads.
+const READING = {
+  "This machine": { ram: 16, battery: 81, claude: 11, theme: "midnight" },
+  "Home Mac": { ram: 64, battery: 62, claude: 66, theme: "light" },
+  "Work Mac": { ram: 32, battery: 43, claude: 33, theme: "claude" },
+};
+function readings(kit, name) {
+  const { ram, battery, claude } = READING[name];
+  const machine = join(kit.root, "machine.json"),
+    limits = join(kit.root, "limits.json");
+  writeFileSync(machine, JSON.stringify({ ram: { usedGb: 4, totalGb: ram }, cpu: 10, ssd: 50, ssdFreeGb: 200, battery }));
+  writeFileSync(limits, JSON.stringify({ claude: [{ window: "5h", usedPercent: claude, resetsAt: Date.now() + 7200e3 }] }));
+  Object.assign(kit.hostEnv, { PI_PROJECTS_MACHINE_FIXTURE: machine, PI_PROJECTS_LIMITS_FIXTURE: limits });
+  return kit;
+}
+async function prepare(kit, name) {
+  await kit.rpc({ action: "limits-refresh" });
+  const { revision } = await kit.rpc({ action: "ui-get" });
+  await kit.rpc({ action: "ui-set", revision, patch: { theme: READING[name].theme } });
+}
+
 const relay = await inboxRelay();
-const local = await createKit("multi-host", { handler: handler("This machine") });
-const remote = (name) =>
-  createKit(`multi-host-${name.split(" ")[0].toLowerCase()}`, { env: { NODE_EXTRA_CA_CERTS: relay.cert }, handler: handler(name) });
+const local = readings(await createKit("multi-host", { handler: handler("This machine") }), "This machine");
+const remote = async (name) =>
+  readings(
+    await createKit(`multi-host-${name.split(" ")[0].toLowerCase()}`, { env: { NODE_EXTRA_CA_CERTS: relay.cert }, handler: handler(name) }),
+    name,
+  );
 try {
   await local.run(async () => {
     const url = new URL((await local.rpc({ action: "web" })).url);
     local.initRepo();
     const localProject = await local.createProject("Local notes");
+    await prepare(local, "This machine");
     await local.ask(localProject, "Ask question");
     const home = await remote("Home Mac");
     await home.run(async () => {
@@ -48,7 +74,13 @@ try {
           await kit.waitFor(async () => (await kit.rpc({ action: "remote-status" })).connection === "connected", `${name} connected`);
           kit.initRepo();
           hosts[name] = { kit, hostId: status.hostId, project: await kit.createProject(project) };
+          await prepare(kit, name);
         }
+        await home.rpc({ action: "host-agent-send", requestId: crypto.randomUUID(), text: "Hello Home agent" });
+        await home.waitFor(
+          async () => JSON.stringify((await home.rpc({ action: "host-agent-history" })).items).includes("Home Mac done"),
+          "Home Mac Host agent answered",
+        );
         await home.ask(hosts["Home Mac"].project, "Ask question");
         const sandbox = await work.createProject("Sandbox");
         await work.createProject(hostile);
@@ -77,7 +109,9 @@ try {
           );
         };
         const type = async (selector, text) => {
-          await q(`document.querySelector(${JSON.stringify(selector)}).focus()`);
+          const field = `document.querySelector(${JSON.stringify(selector)})`;
+          // Insert text goes to whatever has focus: a field that cannot take it yet would send the text to another box.
+          await page.waitFor(`(${field}.focus(), document.activeElement === ${field})`, `focus on ${selector}`);
           await page.cdp("Input.insertText", { text });
         };
 
@@ -178,14 +212,140 @@ try {
         await createOn("local", local, "Made here");
         // The dialog gives no model, so the project gets the default one, which the fake provider has no credentials for: its change stream is refused.
 
-        // 23, 34: Settings and the Host agent open for the group's host, with a switcher in their own header
+        // 23, 34, 38–43: Settings, the Host agent and the status line run on the open chat's host. Soft checks, so a red run
+        // lists every case that fails.
+        const followed = [];
+        const seen = `({ url: location.search, crumbs: document.querySelector('#crumbs').innerText, bar: document.querySelector('#statusline').innerText.replace(/\\s+/g, ' '), theme: document.documentElement.dataset.theme, settings: document.querySelector('#settings').open && document.querySelector('#settings select.host-picker')?.value, agent: document.querySelector('#host-agent').dataset.open === '1' && document.querySelector('#agent-host select')?.value, composer: document.querySelector('#ha-composer textarea').value, drafts: Object.keys(localStorage).filter((key) => key.includes('pi-draft:')) })`;
+        const expect = async (label, expression) => {
+          const ok = await page.waitFor(expression, label, 50).then(
+            () => true,
+            () => false,
+          );
+          followed.push({ label, ok, ...(ok ? {} : { saw: await q(seen).catch((error) => error.message) }) });
+        };
+        const NAMES = { local: "This machine", home: "Home Mac", work: "Work Mac" };
+        // The open chat's host everywhere the page shows a host: the chat (a remote chat's crumbs start with its host), the address, the
+        // status line and the host `ui` document.
+        const onHost = (key) => {
+          const { ram, battery, claude, theme } = READING[NAMES[key]];
+          const bar = `document.querySelector('#statusline').innerText.replace(/\\s+/g, ' ')`;
+          const crumbs = `document.querySelector('#crumbs').innerText`;
+          return `${key === "local" ? `!/^(Home|Work) Mac/.test(${crumbs})` : `${crumbs}.startsWith(${JSON.stringify(NAMES[key])})`} && new URL(location.href).searchParams.get('host') === ${key === "local" ? "null" : JSON.stringify(ids[key])} && ${bar}.includes('mem 4/${ram} GB') && ${bar}.includes('bat ${battery}%') && ${bar}.includes('${claude}%') && document.documentElement.dataset.theme === '${theme}'`;
+        };
+        const settingsOn = (key) =>
+          `document.querySelector('#settings').open && document.querySelector('#settings select.host-picker')?.value === ${JSON.stringify(key === "local" ? "" : ids[key])}`;
+        const agentOn = (key) =>
+          `document.querySelector('#host-agent').dataset.open === '1' && document.querySelector('#agent-host select')?.value === ${JSON.stringify(key === "local" ? "" : ids[key])}`;
+        const openProject = (key) =>
+          press(
+            `[data-host-group="${key === "local" ? "local" : ids[key]}"] [data-project="${key === "local" ? localProject : hosts[NAMES[key]].project}"]`,
+          );
+        const viaPalette = async (name) => {
+          await press(`[data-cmd="palette"]`);
+          await page.waitFor(`!!document.querySelector('#palette[open] input')`, "palette open");
+          await q(
+            `(() => { const i = document.querySelector('#palette[open] input'); i.value = ${JSON.stringify(name)}; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); })()`,
+          );
+        };
+        const closeSettings = () =>
+          q(`document.querySelector('#settings').open && document.querySelector('#settings [data-cmd="settings"]').click()`);
+
+        // 41: the group menu opens that host's first project, then its Settings
         await menuItem(ids.work, "Settings");
-        await page.waitFor(
-          `document.body.dataset.ready === '1' && document.querySelector('#settings').open && !!document.querySelector('#settings select.host-picker')`,
-          "Work Mac Settings",
+        await expect(
+          "41 group menu Settings opens Work Mac",
+          `document.body.dataset.ready === '1' && ${settingsOn("work")} && ${onHost("work")}`,
         );
-        assert.equal(await q(`document.querySelector('#settings select.host-picker').value`), ids.work);
         await page.shot("settings-switcher", { force: true });
+        await q(`window.__samePage = true`);
+
+        // 38, 39, 43: a local chat after Work Mac's Settings: the status line, the address and Settings name this machine
+        await closeSettings();
+        await openProject("local");
+        await expect("38 status line follows a local chat", onHost("local"));
+        await page.shot("follow-local-statusline", { force: true });
+        await press(`[data-cmd="settings"]`);
+        await expect("39 Settings opened after the switch is this machine's", `${settingsOn("local")} && ${onHost("local")}`);
+        await page.shot("follow-local-settings", { force: true });
+
+        // 39, 41: the header picker switches in place to Home Mac's first project; Settings stays open and follows
+        await q(
+          `(() => { const p = document.querySelector('#settings select.host-picker'); p.value = ${JSON.stringify(ids.home)}; p.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+        );
+        await expect("39 header picker follows in place", `window.__samePage === true && ${settingsOn("home")} && ${onHost("home")}`);
+        await page.shot("follow-home-settings", { force: true });
+
+        // 38, 39: the reverse, while Settings stays open: a local chat from the palette
+        await viaPalette("Local notes");
+        await expect("38 39 open Settings follows a local chat", `${settingsOn("local")} && ${onHost("local")}`);
+
+        // 42: unsaved input asks first; refusing keeps the chat, the host and the input
+        await q(`document.querySelector('#settings nav [data-section="notifications"]').click()`);
+        await page.waitFor(`!!document.querySelector('#telegram-token')`, "Notifications section");
+        await type("#telegram-token", "123:unsaved");
+        await q(`window.__asked = []; window.confirm = (text) => (window.__asked.push(text), false)`);
+        await viaPalette("Garden plan");
+        await expect(
+          "42 a dirty form asks and refusing keeps it",
+          `window.__asked.length === 1 && ${settingsOn("local")} && ${onHost("local")} && document.querySelector('#telegram-token')?.value === '123:unsaved'`,
+        );
+        await page.shot("dirty-settings-kept", { force: true });
+        await q(`window.confirm = (text) => (window.__asked.push(text), true)`);
+        await viaPalette("Garden plan");
+        await expect("42 confirming switches", `window.__asked.length === 2 && ${settingsOn("home")} && ${onHost("home")}`);
+        await closeSettings();
+
+        // 40, 41: the Host agent of the group menu's host, then it follows a chat switch; each host keeps its own composer draft
+        await menuItem("local", "Host agent");
+        const transcript = `document.querySelector('#host-agent .ha-body').innerText`;
+        await expect(
+          "41 group menu Host agent opens this machine's",
+          `${agentOn("local")} && ${onHost("local")} && !${transcript}.includes('Home Mac done')`,
+        );
+        await type("#ha-composer textarea", "draft for the agent");
+        await openProject("home");
+        await expect(
+          "40 open Host agent follows a Home Mac chat",
+          `${agentOn("home")} && ${onHost("home")} && ${transcript}.includes('Home Mac done') && document.querySelector('#ha-composer textarea').value === ''`,
+        );
+        await page.shot("follow-home-agent", { force: true });
+        await menuItem(ids.work, "Host agent");
+        await expect(
+          "40 41 group menu Host agent reaches Work Mac",
+          `${agentOn("work")} && ${onHost("work")} && !${transcript}.includes('Home Mac done')`,
+        );
+        await openProject("local");
+        await expect(
+          "40 this machine's draft is back with its host",
+          `${agentOn("local")} && ${onHost("local")} && document.querySelector('#ha-composer textarea').value === 'draft for the agent'`,
+        );
+        await press(`#host-agent .ha-head [data-cmd="host-agent"]`);
+
+        // 43: a stale ?host= gives way to the host that lists the project; the owner's bookmark opens its host's Settings
+        const stale = new URL(url.href);
+        stale.searchParams.set("project", localProject);
+        stale.searchParams.set("host", ids.home);
+        await page.navigate(stale.href);
+        await expect("43 stale ?host= gives way to the project's host", `document.body.dataset.ready === '1' && ${onHost("local")}`);
+        const bookmark = new URL(url.href);
+        bookmark.searchParams.set("project", hosts["Home Mac"].project);
+        bookmark.searchParams.set("host", ids.home);
+        bookmark.searchParams.set("panel", "settings");
+        await page.navigate(bookmark.href);
+        await expect(
+          "43 a Home Mac bookmark opens its Settings",
+          `document.body.dataset.ready === '1' && ${settingsOn("home")} && ${onHost("home")}`,
+        );
+        await closeSettings();
+        await openProject("local");
+        await expect("38 43 leaving the bookmark for a local chat", onHost("local"));
+        writeFileSync(join(local.artifacts, "follow-host.json"), JSON.stringify(followed, null, 2) + "\n");
+        assert.deepEqual(
+          followed.filter((item) => !item.ok),
+          [],
+          "every follow-host case",
+        );
+
         await page.navigate(url.href);
         await page.waitFor(`document.body.dataset.ready === '1' && ${groupText(ids.work)}.includes('Quarterly report')`, "inbox again");
 

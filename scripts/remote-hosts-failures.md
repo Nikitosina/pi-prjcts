@@ -67,3 +67,14 @@ No remote hosts
 
 New project
 37. With remote hosts the top "New project" button creates on an unclear host, or the group menu creates on the selected project's host. Each group's menu says "New project on <host>" and creates through that host's client only; the top button is hidden only while remote hosts exist.
+
+# The host of the open chat runs Settings, the Host agent and the status line
+
+Written before the code (owner report 2026-11-29: after opening a local chat from Home Mac's Settings, the status line kept Home Mac's limits and machine readout, and Settings still showed Home Mac). The host of Settings, the Host agent and the status line is the host of the open chat; nothing fixes it per page load. E2E: `scripts/multi-host-e2e.mjs`, with a different machine readout, subscription reading and theme on each host.
+
+38. After a chat of another host opens, the status line keeps the previous host's subscription limits, RAM, disk or battery, or shows a late answer of the previous host. It shows only the open chat's host, in both directions.
+39. Settings opened after a switch, or open during one, reads or writes the previous host: its host picker, its host sections and the host `ui` document (theme, panels, status line items) stay on the previous host.
+40. The Host agent drawer, open or opened after a switch, shows or sends to the previous host: its transcript, live stream, settings and approvals stay on the previous host, or a late answer from that host paints over the new one. Its composer keeps showing the previous host's draft, so it would be sent to the new host, or that draft is lost: each host keeps its own draft, and it comes back when its host is open again.
+41. The group menu's Settings or Host agent for another host opens the open chat's host, or reloads the page with a `?host=` that pins it. It opens that host's first project and then Settings or the Host agent; a host with no listed project says so instead of showing another host. The header picker of Settings and the Host agent does the same in place.
+42. A Settings form with unsaved input (a typed field, an unsaved tier edit) is redrawn by a switch and the input is lost. The page asks first; refusing keeps the open chat, the host and the input.
+43. The address keeps a `?host=` of a host that is no longer the open chat's host, so a reload or a copied link opens the wrong host. `?host=` always names the open chat's remote host and is absent for this machine; a `?host=` naming no saved host is dropped.
