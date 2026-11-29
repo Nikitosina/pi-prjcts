@@ -118,6 +118,17 @@ await kit.run(async () => {
   check("A5 a pasted file inserts no basename", nameOnly.value === "paste stays" && nameOnly.prevented, nameOnly);
   await page.waitFor(`document.querySelectorAll('#attach-tray .attach-chip[data-state="ready"]').length === 1`, "A5 pasted File is a chip");
   await ev(`__remove(0)`);
+  // A5: a clipboard that carries a File and its path or file URL as text attaches the File; the path is not typed.
+  await ev(`__draft("paste stays", 4)`);
+  const urlText = await ev(`__send("paste", { "text/plain": "file:///tmp/dup%20x.txt\\n/tmp/dup x.txt" }, "dup x.txt")`);
+  check("A5 a file pasted with its path as text inserts no path", urlText.value === "paste stays" && urlText.prevented, urlText);
+  const chipCount = (state) => `document.querySelectorAll('#attach-tray .attach-chip${state ? `[data-state="${state}"]` : ""}').length`;
+  await page.waitFor(`${chipCount("ready")} === 1`, "A5 the file pasted with its path is a chip");
+  // A6: the same file picked twice is one attachment, so the message never carries a repeated id.
+  await ev(`__send("paste", {}, "dup x.txt")`);
+  await page.waitFor(`${chipCount("uploading")} === 0`, "A6 the second copy settled");
+  check("A6 the same file twice is one chip", (await ev(chipCount())) === 1, await ev(chipCount()));
+  await ev(`__remove(0)`);
 
   await ev(`__draft("plain ", 6)`);
   const plain = await ev(`__send("paste", { "text/plain": ${JSON.stringify(target)} })`);

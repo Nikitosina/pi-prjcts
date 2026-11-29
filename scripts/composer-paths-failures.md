@@ -39,3 +39,10 @@ A dropped or pasted File is an upload (`POST /upload?project=`), not a path. A `
 - A15 File contents are read into the page (`FileReader`, `text()`) for anything but the upload body or an image preview URL.
 
 Draft rule (settled): the files of an unsent composer belong to the chat's draft for the page's lifetime. Switching chats keeps them; a reload drops the chips (the uploads stay in the project's uploads). Contents never go into the localStorage draft.
+
+## Review round 1
+
+- A16 A refused message whose text came back after a reload has no files in the tray: the bubble must keep Retry until the composer holds its files too, and a restore or Dismiss moves text and files together.
+- A17 The same file picked twice is one upload id: the tray keeps one chip, so the message never repeats an id.
+- A18 A clipboard with a File and its path or file URL as text attaches the File and types no path.
+- A19 An image sent as an attachment shows once: the reduced copy the host sends to the model is not drawn next to its thumbnail.

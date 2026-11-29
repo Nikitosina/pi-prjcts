@@ -233,7 +233,18 @@ export function mountChat(client, media, slash, memory) {
   const carets = new Map(); // draft key → the composer's text and caret when the owner left that chat, for this page's lifetime
   let composerKey = null; // the draft the composer shows
   /** A refused message whose exact text the composer holds now needs no Retry: sending the composer sends it. */
-  const inComposer = (send) => send.state === "failed" && inCurrentChat(send) && input.value === (send.draft ?? send.text);
+  const inComposer = (send) =>
+    send.state === "failed" && inCurrentChat(send) && input.value === (send.draft ?? send.text) && sameFiles(send);
+  /** The composer holds a refused message only with its files too: after a reload the text comes back alone. */
+  function sameFiles(send) {
+    const sent = send.attachments ?? [],
+      held = attach.ids(sendKey(send));
+    return sent.length === held.length && sent.every((id) => held.includes(id));
+  }
+  function refreshRetry() {
+    if (pendingSends.some((send) => send.state === "failed" && inCurrentChat(send) && send.shownInComposer !== inComposer(send)))
+      renderFeed();
+  }
   function visibleDraft(key) {
     const stored = loadDraft(key);
     if (!stored) return null;
@@ -256,8 +267,7 @@ export function mountChat(client, media, slash, memory) {
   input.addEventListener("input", () => {
     typeDraft(composerKey ?? currentKey(), input.value, input.selectionStart);
     // An edit makes a restored draft a different message than the failed bubble's, so that bubble gets its own Retry.
-    if (pendingSends.some((send) => send.state === "failed" && inCurrentChat(send) && send.shownInComposer !== inComposer(send)))
-      renderFeed();
+    refreshRetry();
   });
   on("select", () => {
     const key = currentKey();
@@ -416,7 +426,13 @@ export function mountChat(client, media, slash, memory) {
       original = send.draft ?? send.text;
     markRefused(send);
     void withDraft(key, () => {
-      if (pendingSends.includes(send) && loadDraft(key)?.text === original && inCurrentChat(send) && !input.value) {
+      if (
+        pendingSends.includes(send) &&
+        loadDraft(key)?.text === original &&
+        inCurrentChat(send) &&
+        !input.value &&
+        !attach.ids(key).length
+      ) {
         input.value = original;
         if (send.files) attach.restore(key, send.files);
         grow();
@@ -641,14 +657,16 @@ export function mountChat(client, media, slash, memory) {
   /** An owner bubble whose long text clamps (`measureMessage` marks the overflow) and is revealed for the rest of the chat visit by a click or the hint button. */
   function ownerMessageHtml(message, className, who, fullText) {
     const { text, files } = who === "You" ? parseAttachments(fullText) : { text: fullText, files: [] },
-      sent = sentFilesHtml(files);
+      sent = sentFilesHtml(files),
+      // The host also sends an image to the model as a reduced copy: the upload's thumbnail already shows it.
+      images = files.some((file) => file.kind === "image") ? "" : imagesHtml(message.images);
     const meta = `<div class="msg-meta"><span class="who">${who}</span>${who === "Earlier input" ? "" : `<time>${esc(clock(message.at))}</time>`}</div>`;
     if (message.entryId == null)
-      return `<article class="${className}">${meta}<div class="bubble">${chatMarkdown(text)}${sent}${imagesHtml(message.images)}</div></article>`;
+      return `<article class="${className}">${meta}<div class="bubble">${chatMarkdown(text)}${sent}${images}</div></article>`;
     const key = `${renderScope}msg:${message.entryId}`,
       open = revealed.has(key);
     const hint = `<button type="button" class="msg-more" data-reveal="${esc(key)}" aria-expanded="${open}">Show more ▾ · ${text.length.toLocaleString("en-US")} chars</button>`;
-    return `<article class="${className}">${meta}<div class="bubble"><div class="msg-body" tabindex="-1">${chatMarkdown(text)}</div>${sent}${imagesHtml(message.images)}</div>${hint}</article>`;
+    return `<article class="${className}">${meta}<div class="bubble"><div class="msg-body" tabindex="-1">${chatMarkdown(text)}</div>${sent}${images}</div>${hint}</article>`;
   }
   function inputHtml(message, who = "Coordinator") {
     const text = message.text ?? "";
@@ -947,7 +965,12 @@ export function mountChat(client, media, slash, memory) {
   input.addEventListener("paste", (event) => takePaths(event, event.clipboardData, true));
 
   // Files go to the draft's tray: dropped anywhere on the chat, pasted into the composer, or picked with the paperclip.
-  const attach = mountAttachments({ client, form, scope: () => ({ key: composerKey ?? currentKey(), project: state.projectId }) });
+  const attach = mountAttachments({
+    client,
+    form,
+    scope: () => ({ key: composerKey ?? currentKey(), project: state.projectId }),
+    changed: () => refreshRetry(),
+  });
   const chatView = document.querySelector("#chat-view"),
     zone = chatView.querySelector(".drop-zone");
   let zoneTimer = 0;
@@ -979,13 +1002,30 @@ export function mountChat(client, media, slash, memory) {
     if (input.disabled || !state.projectId) return;
     attach.add([...transfer.files]);
   }
+  /** Whether pasted text only names the files the clipboard carries (a name, a path or a file URL per line), not cells copied beside a picture. */
+  function namesFiles(words, files) {
+    const names = new Set([...files].map((file) => file.name));
+    const base = (line) => {
+      try {
+        return decodeURIComponent(
+          line
+            .replace(/^file:\/\//, "")
+            .split("/")
+            .pop(),
+        );
+      } catch {
+        return line;
+      }
+    };
+    return words.split(/\r?\n/).every((line) => names.has(base(line.trim())));
+  }
   /** A dropped or pasted File is attached; a file URL becomes its plain path in the draft; other content takes the browser's way. */
   function takePaths(event, transfer, replaceSelection) {
     const { source, paths } = pathsFromTransfer(transfer);
     if (source === PathSource.Files) {
       // Cells copied from a spreadsheet carry a picture next to their text: the text is what was meant, unless it is only the file's name.
       const words = replaceSelection ? transfer.getData("text/plain").trim() : "";
-      if (words && ![...transfer.files].some((file) => file.name === words)) return;
+      if (words && !namesFiles(words, transfer.files)) return;
       return takeFiles(event, transfer);
     }
     if (!client.local && (source !== PathSource.None || (!replaceSelection && transfer?.getData("text/plain").trim().startsWith("/")))) {
@@ -1209,10 +1249,14 @@ export function mountChat(client, media, slash, memory) {
           taken = send.state === "failed" ? settleHandle(send, takeDraftIf) : null;
         pendingSends.splice(pendingSends.indexOf(send), 1);
         renderFeed();
-        if (taken && (await taken) && inCurrentChat(send) && input.value === original) {
+        const cleared = taken && (await taken) && inCurrentChat(send) && input.value === original;
+        if (cleared) {
           input.value = "";
           grow();
         }
+        // The files come back to the composer with the text, so they go with it; files alone have no text to wait for.
+        if (send.attachments?.length && inCurrentChat(send) && (taken ? cleared : !send.draft))
+          attach.clear(sendKey(send), send.attachments);
       }
       follow.follow();
       renderFeed();

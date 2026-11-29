@@ -24,8 +24,8 @@ const UNSUPPORTED_TYPES =
 
 /** What the owner is told about a file before it is uploaded; null when the host should look at the bytes. */
 export function refusalFor(file, count) {
-  if (count >= MAX_FILES) return `A message takes at most ${MAX_FILES} files; ${file.name} was not added.`;
-  if (file.size === 0) return `${file.name} is empty.`;
+  if (count >= MAX_FILES) return `A message takes at most ${MAX_FILES} files; ${file.name} was not added. ${SUPPORT_NOTE}`;
+  if (file.size === 0) return `${file.name} is empty. ${SUPPORT_NOTE}`;
   if (file.size > MAX_BYTES) return `${file.name} is ${size(file.size)}, over the 20 MiB limit. ${SUPPORT_NOTE}`;
   if (UNSUPPORTED_TYPES.test(file.type)) return `${file.name} (${file.type}) is not supported. ${SUPPORT_NOTE}`;
   return null;
@@ -88,7 +88,7 @@ export function sentFilesHtml(files) {
  * The composer's tray: one list of uploads per draft key, kept for the page's lifetime. An upload belongs to the chat it was started in, so one
  * that finishes after a chat switch lands there. `scope()` names the draft key and project now; the host client routes the upload by project.
  */
-export function mountAttachments({ client, form, scope }) {
+export function mountAttachments({ client, form, scope, changed }) {
   const tray = form.querySelector("#attach-tray"),
     note = form.querySelector("#attach-note"),
     area = form.querySelector(".attach-area"),
@@ -123,6 +123,11 @@ export function mountAttachments({ client, form, scope }) {
     const bar = node.querySelector(".attach-bar");
     if (!bar) return;
     bar.dataset.indeterminate = item.progress == null ? "1" : "0";
+    if (item.progress != null) {
+      bar.setAttribute("aria-valuemin", "0");
+      bar.setAttribute("aria-valuemax", "100");
+      bar.setAttribute("aria-valuenow", String(Math.round(item.progress * 100)));
+    }
     bar.firstElementChild.style.width = item.progress == null ? "" : `${Math.round(item.progress * 100)}%`;
   }
   function render() {
@@ -158,6 +163,7 @@ export function mountAttachments({ client, form, scope }) {
     note.hidden = !waiting;
     send.setAttribute("aria-disabled", waiting ? "true" : "false");
     send.title = waiting ? "Waiting for uploads to finish" : "";
+    changed?.();
     form.dataset.attached = list.some((item) => item.state !== "error") ? "1" : "0";
   }
   const touch = (key) => key === shown && render();
@@ -181,6 +187,11 @@ export function mountAttachments({ client, form, scope }) {
           if (status) status.textContent = `${Math.round(progress * 100)}%`;
         },
       });
+      // The host keeps one upload per name and bytes, so the same file picked twice is the same attachment.
+      if (items(key).some((other) => other !== item && other.record?.id === record.id)) {
+        drop(key, item);
+        return touch(key);
+      }
       settle(key, item, { state: "ready", record, kind: record.kind, size: record.size, progress: 1 });
     } catch (error) {
       if (item.abort.signal.aborted) return;
@@ -262,15 +273,24 @@ export function mountAttachments({ client, form, scope }) {
       return true;
     },
     has: () => attached(shown).length > 0,
+    /** The ids of the uploads ready in a draft's tray. */
+    ids: (key) => items(key).flatMap((item) => (item.record ? [item.record.id] : [])),
+    /** Removes the uploads with these ids from a draft's tray. */
+    clear(key, ids) {
+      for (const item of [...items(key)]) if (item.record && ids.includes(item.record.id)) drop(key, item);
+      touch(key);
+    },
     /** The files the message carries; the tray empties (the uploads stay on the host). */
     take() {
       const key = shown,
-        files = attached(key).map((item) => ({
-          id: item.record.id,
-          filename: item.record.filename,
-          kind: item.record.kind,
-          size: item.record.size,
-        }));
+        files = items(key)
+          .filter((item) => item.record)
+          .map((item) => ({
+            id: item.record.id,
+            filename: item.record.filename,
+            kind: item.record.kind,
+            size: item.record.size,
+          }));
       for (const item of [...items(key)]) drop(key, item);
       trays.delete(key);
       render();
