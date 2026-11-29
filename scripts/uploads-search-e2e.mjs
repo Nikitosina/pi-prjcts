@@ -339,8 +339,8 @@ const ask = async (id, chatId, text, extra = {}) => {
 const turns = (marker) => result.calls.filter((call) => call.coordinator && call.marker === marker);
 let webOrigin = "",
   webToken = "";
-async function upload(id, name, bytes, headers = {}) {
-  const response = await fetch(`${webOrigin}/upload?project=${id}`, {
+async function upload(id, name, bytes, headers = {}, chat = "") {
+  const response = await fetch(`${webOrigin}/upload?project=${id}${chat ? `&chat=${chat}` : ""}`, {
     method: "POST",
     headers: { authorization: `Bearer ${webToken}`, "x-filename": encodeURIComponent(name), ...headers },
     body: bytes,
@@ -511,43 +511,42 @@ try {
   );
 
   // C1-C3/C6: a message with attachments (the new client has no attach control yet): the vision model gets the image as image content.
-  const composerDrop = await upload(id, "composer-drop.txt", fixtures["composer-drop.txt"]);
+  const composerDrop = await upload(id, "composer-drop.txt", fixtures["composer-drop.txt"], {}, "main");
   if (composerDrop.status !== 200) throw Error("Text upload refused: " + JSON.stringify(composerDrop));
-  await ask(id, undefined, "MARK-IMG what is in this diagram?", { attachments: [diagram.id, composerDrop.reply.data.id] });
+  const chatDiagram = await upload(id, "diagram.png", fixtures["diagram.png"], {}, "main");
+  const chatBig = await upload(id, "big-photo.png", fixtures["big-photo.png"], {}, "main");
+  if (chatDiagram.status !== 200 || chatBig.status !== 200) throw Error("Chat image upload refused");
+  await ask(id, undefined, "MARK-IMG what is in this diagram?", { attachments: [chatDiagram.reply.data.id, composerDrop.reply.data.id] });
   const imageTurn = turns("MARK-IMG").at(-1);
   if (
     imageTurn.images.length !== 1 ||
     !imageTurn.images[0].startsWith("data:image/png;base64,") ||
     !imageTurn.user.includes("[Attached files:") ||
-    !imageTurn.user.includes(`upload ${diagram.id} · image attached`) ||
-    !/composer-drop\.txt · text · \d+ bytes · upload [a-f0-9-]{36}/.test(imageTurn.user)
+    !/image · \d+ bytes · reduced copy attached · artifact:[^\n]*attachments\/[a-f0-9-]{36}\/diagram\.png/.test(imageTurn.user) ||
+    !/text · \d+ bytes · artifact:[^\n]*attachments\/[a-f0-9-]{36}\/composer-drop\.txt/.test(imageTurn.user)
   )
     throw Error("Vision turn wrong: " + JSON.stringify(imageTurn));
   result.checks.push("C2/C3 the vision coordinator gets the attached PNG as image content plus a named reference block");
 
   // C4: an image > 5 MiB reaches the model as a bounded JPEG copy, never the original. C3: a text-only coordinator gets no image parts.
-  await ask(id, undefined, "MARK-BIG large photo", { attachments: [big.id] });
+  await ask(id, undefined, "MARK-BIG large photo", { attachments: [chatBig.reply.data.id] });
   const bigTurn = turns("MARK-BIG").at(-1);
-  if (
-    bigTurn.images.length !== 1 ||
-    !bigTurn.images[0].startsWith("data:image/jpeg") ||
-    !bigTurn.user.includes(`upload ${big.id} · image attached (reduced copy)`)
-  )
+  if (bigTurn.images.length !== 1 || !bigTurn.images[0].startsWith("data:image/jpeg") || !bigTurn.user.includes("reduced copy attached"))
     throw Error("Large image inlined: " + JSON.stringify(bigTurn));
-  const own = await upload(textOnly, "diagram.png", fixtures["diagram.png"]);
+  const own = await upload(textOnly, "diagram.png", fixtures["diagram.png"], {}, "main");
   await ask(textOnly, undefined, "MARK-TEXTONLY see image", { attachments: [own.reply.data.id] });
   const textTurn = turns("MARK-TEXTONLY").at(-1);
   if (
     textTurn.model !== "fake-model" ||
     textTurn.images.length !== 0 ||
-    !textTurn.user.includes(`upload ${own.reply.data.id}`) ||
-    textTurn.user.includes("image attached")
+    !textTurn.user.includes(`attachments/${own.reply.data.id}/diagram.png`) ||
+    textTurn.user.includes("reduced copy attached")
   )
     throw Error("Text-only model got an image: " + JSON.stringify(textTurn));
-  await rejects({ action: "message", id, text: "MARK-NOPE", attachments: [randomUUID()] }, /Unknown upload/, "foreign attachment");
+  await rejects({ action: "message", id, text: "MARK-NOPE", attachments: [randomUUID()] }, /Unknown attachment/, "foreign attachment");
   await rejects(
-    { action: "message", id: textOnly, text: "MARK-NOPE", attachments: [diagram.id] },
-    /Unknown upload/,
+    { action: "message", id: textOnly, text: "MARK-NOPE", attachments: [composerDrop.reply.data.id] },
+    /Unknown attachment/,
     "other project attachment",
   );
   result.checks.push(
@@ -606,13 +605,13 @@ try {
   await stopHost();
   await startHost();
   const after = await rpc({ action: "show", id });
-  if (after.uploads?.length !== listed.length + 2) throw Error("Uploads lost on restart: " + after.uploads?.length);
+  if (after.uploads?.length !== listed.length + 1) throw Error("Uploads lost on restart: " + after.uploads?.length);
   await ask(id, undefined, "MARK-AFTER restart");
   const afterTurn = turns("MARK-AFTER").at(-1);
   if (
     !afterTurn.tools.includes("projects_search") ||
     JSON.parse(afterTurn.results[0]).results[0]?.uploadId !== report.id ||
-    JSON.parse(afterTurn.results[1]).total !== listed.length + 2
+    JSON.parse(afterTurn.results[1]).total !== listed.length + 1
   )
     throw Error("After restart wrong: " + JSON.stringify(afterTurn.results.map((r) => r.slice(0, 300))));
   result.checks.push("U10/S1 after a host restart uploads, extracted text and search tools remain");
