@@ -585,6 +585,10 @@ try {
         await relayPath(relayA);
         await pickTheme("midnight");
         await settleHome("midnight");
+        await homePage.waitFor(
+          `JSON.parse(localStorage.getItem('pi-relay:${relayA}:pi-ui2-ui') || '{}').theme === 'midnight'`,
+          "relay host A's look cached",
+        );
         await relayPath(relayB);
         await homePage.evaluate(
           `new Promise((done) => { document.documentElement.dataset.theme = ''; const s = document.createElement('script'); s.src = '/theme.js?again'; s.onload = done; document.head.append(s); })`,
@@ -644,7 +648,8 @@ try {
         await q(`document.querySelector('#app').dataset.sheet = ''`);
         home.startHost();
         await home.waitHost();
-        await page.waitFor(group(ids.home, "online"), "Home Mac back online");
+        // The inbox retries an offline host with a backoff of up to 30 s, so one retry can land just after a slow restart.
+        await page.waitFor(group(ids.home, "online"), "Home Mac back online", 480);
         await page.waitFor(
           `${groupText(ids.home)}.includes('Garden plan') && document.querySelectorAll('#decisions .decision').length === 3`,
           "Home Mac items back",
@@ -723,6 +728,8 @@ try {
           "every follow-host case, after the revoke",
         );
         local.result.httpErrors = local.result.httpErrors.filter((e) => !e.url.endsWith("/changes"));
+        // Check 56 restarts Home Mac under its open page, whose change stream is refused once while the host comes back.
+        home.result.httpErrors = home.result.httpErrors.filter((e) => !e.url.endsWith("/changes"));
       });
       assert.equal(work.result.status, "passed", work.result.failure);
     });
