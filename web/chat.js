@@ -236,11 +236,7 @@ export function mountChat(client, media, slash, memory) {
   const inComposer = (send) =>
     send.state === "failed" && inCurrentChat(send) && input.value === (send.draft ?? send.text) && sameFiles(send);
   /** The composer holds a refused message only with its files too: after a reload the text comes back alone. */
-  function sameFiles(send) {
-    const sent = send.attachments ?? [],
-      held = attach.ids(sendKey(send));
-    return sent.length === held.length && sent.every((id) => held.includes(id));
-  }
+  const sameFiles = (send) => attach.holds(sendKey(send), send.attachments ?? []);
   function refreshRetry() {
     if (pendingSends.some((send) => send.state === "failed" && inCurrentChat(send) && send.shownInComposer !== inComposer(send)))
       renderFeed();
@@ -431,7 +427,7 @@ export function mountChat(client, media, slash, memory) {
         loadDraft(key)?.text === original &&
         inCurrentChat(send) &&
         !input.value &&
-        !attach.ids(key).length
+        attach.holds(key, [])
       ) {
         input.value = original;
         if (send.files) attach.restore(key, send.files);
@@ -1005,19 +1001,21 @@ export function mountChat(client, media, slash, memory) {
   /** Whether pasted text only names the files the clipboard carries (a name, a path or a file URL per line), not cells copied beside a picture. */
   function namesFiles(words, files) {
     const names = new Set([...files].map((file) => file.name));
-    const base = (line) => {
+    const decoded = (text) => {
       try {
-        return decodeURIComponent(
-          line
-            .replace(/^file:\/\//, "")
-            .split("/")
-            .pop(),
-        );
+        return decodeURIComponent(text);
       } catch {
-        return line;
+        return text;
       }
     };
-    return words.split(/\r?\n/).every((line) => names.has(base(line.trim())));
+    const matches = (line) => {
+      const last = line
+        .replace(/^file:\/\//, "")
+        .split(/[\\/]/)
+        .pop();
+      return names.has(line) || names.has(last) || names.has(decoded(last));
+    };
+    return words.split(/\r?\n/).every((line) => matches(line.trim()));
   }
   /** A dropped or pasted File is attached; a file URL becomes its plain path in the draft; other content takes the browser's way. */
   function takePaths(event, transfer, replaceSelection) {
@@ -1100,7 +1098,12 @@ export function mountChat(client, media, slash, memory) {
     }
     // Sending the restored text again supersedes the bubble it came from.
     for (const old of pendingSends.filter(
-      (item) => item.state === "failed" && sendKey(item) === draftKey && (item.draft ?? item.text) === raw,
+      (item) =>
+        item.state === "failed" &&
+        sendKey(item) === draftKey &&
+        (item.draft ?? item.text) === raw &&
+        (item.attachments ?? []).length === files.length &&
+        files.every((file) => item.attachments.includes(file.id)),
     ))
       pendingSends.splice(pendingSends.indexOf(old), 1);
     pendingSends.push(send);
@@ -1246,7 +1249,8 @@ export function mountChat(client, media, slash, memory) {
       if (pendingDismiss) {
         // Only a refused message's untouched draft goes with its bubble; an edited one is a new, unsent message, and an unconfirmed send may still arrive.
         const original = send.draft ?? send.text,
-          taken = send.state === "failed" ? settleHandle(send, takeDraftIf) : null;
+          exact = send.state === "failed" && inCurrentChat(send) && sameFiles(send),
+          taken = send.state === "failed" && (exact || !inCurrentChat(send)) ? settleHandle(send, takeDraftIf) : null;
         pendingSends.splice(pendingSends.indexOf(send), 1);
         renderFeed();
         const cleared = taken && (await taken) && inCurrentChat(send) && input.value === original;
@@ -1255,8 +1259,7 @@ export function mountChat(client, media, slash, memory) {
           grow();
         }
         // The files come back to the composer with the text, so they go with it; files alone have no text to wait for.
-        if (send.attachments?.length && inCurrentChat(send) && (taken ? cleared : !send.draft))
-          attach.clear(sendKey(send), send.attachments);
+        if (send.attachments?.length && exact && (taken ? cleared : !send.draft)) attach.clear(sendKey(send), send.attachments);
       }
       follow.follow();
       renderFeed();

@@ -273,8 +273,11 @@ export function mountAttachments({ client, form, scope, changed }) {
       return true;
     },
     has: () => attached(shown).length > 0,
-    /** The ids of the uploads ready in a draft's tray. */
-    ids: (key) => items(key).flatMap((item) => (item.record ? [item.record.id] : [])),
+    /** Whether a draft's tray holds exactly the uploads with these ids: nothing still uploading, failed or extra. */
+    holds(key, ids) {
+      const list = items(key);
+      return list.length === ids.length && list.every((item) => item.record && ids.includes(item.record.id));
+    },
     /** Removes the uploads with these ids from a draft's tray. */
     clear(key, ids) {
       for (const item of [...items(key)]) if (item.record && ids.includes(item.record.id)) drop(key, item);

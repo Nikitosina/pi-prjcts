@@ -46,3 +46,4 @@ Draft rule (settled): the files of an unsent composer belong to the chat's draft
 - A17 The same file picked twice is one upload id: the tray keeps one chip, so the message never repeats an id.
 - A18 A clipboard with a File and its path or file URL as text attaches the File and types no path.
 - A19 An image sent as an attachment shows once: the reduced copy the host sends to the model is not drawn next to its thumbnail.
+- A20 Sending different text or files than a refused message's never retires that message's bubble or recovery handle; Dismiss and restore act only when the tray holds exactly the message's files (nothing uploading, failed or extra).

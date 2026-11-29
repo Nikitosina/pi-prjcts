@@ -124,6 +124,10 @@ await kit.run(async () => {
   check("A5 a file pasted with its path as text inserts no path", urlText.value === "paste stays" && urlText.prevented, urlText);
   const chipCount = (state) => `document.querySelectorAll('#attach-tray .attach-chip${state ? `[data-state="${state}"]` : ""}').length`;
   await page.waitFor(`${chipCount("ready")} === 1`, "A5 the file pasted with its path is a chip");
+  const winPath = await ev(`__send("paste", { "text/plain": "C:\\\\tmp\\\\plan%20A.pdf" }, "plan%20A.pdf")`);
+  check("A18 a Windows path or a literal %20 name still attaches the File", winPath.prevented && winPath.value === "paste stays", winPath);
+  await page.waitFor(`${chipCount("ready")} === 2`, "A18 the second file is a chip");
+  await ev(`__remove(1)`);
   // A6: the same file picked twice is one attachment, so the message never carries a repeated id.
   await ev(`__send("paste", {}, "dup x.txt")`);
   await page.waitFor(`${chipCount("uploading")} === 0`, "A6 the second copy settled");
