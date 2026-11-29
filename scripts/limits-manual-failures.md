@@ -78,3 +78,14 @@ space so a filling disk is visible. Proof: `scripts/machine-status-unit.mjs`, `s
 - O1 The key Pi holds is read from a provider other than the Ollama Cloud one, sent anywhere but the balance endpoint, or shown to the browser.
 - O2 A current-plan response (`included.balance_usd` / `allowance_usd`) or a legacy one (`session` / `weekly` remaining percent) is read as the other, or a missing allowance shows 0 % used instead of no percent.
 - O3 An unreadable response shows invented numbers instead of an error; a missing key shows a generic failure instead of saying what to add to Pi.
+
+## Claude: fall back to the Claude Code CLI sign-in (usage-limits-recovery-unit, C1-C6)
+
+Owner decision (2026-11-29): Pi's own `anthropic` login can be dead while Claude Code (which `claude-bridge` runs through) is signed in.
+
+- C1 With Pi's login absent or rejected (renewal or a 401/403) and a valid Claude Code credential, the Claude row shows no samples.
+- C2 A transient Pi failure (network, 5xx, 429) falls back to Claude Code, or the fallback hides the real reason.
+- C3 The Claude Code credential is refreshed, written, cached between attempts, or its token appears in a snapshot.
+- C4 An expired Claude Code credential is sent anyway, or fails without saying it renews the next time Claude Code runs, or is not signed-out.
+- C5 With no Claude Code credential either, the original Pi reason is replaced or lost.
+- C6 A script reads the real keychain or `~/.claude` instead of the injected source.
