@@ -538,6 +538,12 @@ try {
     ["sendRichMessage"],
   );
   assert.equal(extractTelegramMedia(`~~~sh\n~~~suffix\n[x](${ref("demo.png")})\n~~~`).media.length, 0);
+  assert.equal(
+    extractTelegramMedia(`~~~~sh\n~~~\n[x](${ref("demo.png")})\n~~~~`).media.length,
+    0,
+    "a shorter line does not close a longer fence",
+  );
+  assert.equal(extractTelegramMedia(`~~~\r\nx\r\n~~~\r\n[x](${ref("demo.png")})`).media.length, 1, "CRLF fences close");
   richOn = false;
 
   // 89: an album with one refused item falls back to single files and records only the refused one.

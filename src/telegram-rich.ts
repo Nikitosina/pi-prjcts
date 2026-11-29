@@ -4,7 +4,7 @@ export const RICH_BLOCKS = 500;
 
 const FENCE = /^\s*(`{3,}|~{3,})\s*([\w+#.-]*)\s*$/;
 const TABLE_ROW = /^\s*\|.*\|\s*$/;
-const TABLE_RULE = /^\s*\|?\s*:?-{3,}:?\s*(\|\s*:?-{3,}:?\s*)*\|?\s*$/;
+const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/;
 
 /** A fence closes on a line of the same character, at least as long, and nothing else. */
 const closesFence = (line: string, open: string) => new RegExp(`^\\s{0,3}\\${open[0]}{${open.length},}\\s*$`).test(line);
@@ -144,10 +144,13 @@ function cut(block: Block, chars: number, blocks: number): Block[] {
     current = [];
   };
   for (const line of body) {
-    for (let at = 0, end = 0; at === 0 || at < line.length; at = end) {
+    for (let at = 0, end = 0, first = true; first || at < line.length; at = end, first = false) {
       end = Math.min(line.length, at + room);
       // Half of a surrogate pair is not text.
       if (end < line.length && end - at > 1 && /[\uD800-\uDBFF]/.test(line[end - 1])) end--;
+      // A media placeholder (\uE000n\uE001) is never cut either.
+      const open = line.lastIndexOf("\uE000", end - 1);
+      if (end < line.length && open > at && line.indexOf("\uE001", open) >= end) end = open;
       const piece = line.slice(at, end);
       if (current.length && (size(current) + piece.length + 1 > room || head.length + current.length + 1 > blocks)) flush();
       current.push(piece);

@@ -1088,7 +1088,8 @@ export function startTelegram(options: {
         )
           lead++;
         const grown = extracted.media.reduce((sum, media) => sum + richPlain(media.caption).length, 0);
-        if (lead < blocks.length && grown < RICH_CHARS / 2 && Array.from(htmlToPlain(html(""))).length <= 1024) {
+        const tabular = blocks.some((block) => block.kind !== "text");
+        if (lead < blocks.length && (lead > 0 || tabular) && grown < RICH_CHARS * 0.9 && Array.from(htmlToPlain(html(""))).length <= 1024) {
           const rest = blocks
               .slice(lead)
               .map((block) => block.lines.join("\n"))

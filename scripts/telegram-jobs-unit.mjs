@@ -541,7 +541,13 @@ try {
       "nothing is lost",
     );
   }
-  const odd = [`~~~${"a".repeat(32768)}\n~~~`, `~~~${"a".repeat(32768)}\nx\n~~~`, `${"a".repeat(32765)}😀xx`];
+  const odd = [
+    `~~~\n\n${"a".repeat(32768)}\n~~~`,
+    `${"a".repeat(32745)}\uE0000\uE001${"y".repeat(100)}`,
+    `~~~${"a".repeat(32768)}\n~~~`,
+    `~~~${"a".repeat(32768)}\nx\n~~~`,
+    `${"a".repeat(32765)}😀xx`,
+  ];
   for (const text of odd) {
     const cut = splitRich(text, 0);
     assert.ok(cut.length >= 1 && cut.every((part) => part.markdown.length <= 32768), "odd input fits");

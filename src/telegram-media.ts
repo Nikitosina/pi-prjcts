@@ -35,7 +35,7 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
   let text = "",
     cursor = 0;
   for (const match of markdown.matchAll(
-    /(```[\s\S]*?(?:\n[ \t]{0,3}`{3,}[ \t]*(?=\n|$)|$)|~~~[\s\S]*?(?:\n[ \t]{0,3}~{3,}[ \t]*(?=\n|$)|$)|`[^`\n]*`)|(!?)\[([^\]\n]*)\]\(/g,
+    /((?<fence>`{3,}|~{3,})[\s\S]*?(?:\n[ \t]{0,3}\k<fence>[`~]*[ \t]*(?=\r?\n|$)|$)|`[^`\n]*`)|(!?)\[([^\]\n]*)\]\(/g,
   )) {
     if (match[1] || match.index < cursor) continue;
     const start = match.index + match[0].length;
@@ -47,8 +47,8 @@ export function extractTelegramMedia(markdown: string): { markdown: string; medi
     }
     if (depth !== 0) continue;
     const ref = markdown.slice(start, end);
-    if (!match[2] && !ref.startsWith("artifact:")) continue;
-    const index = media.push({ ref, caption: match[3] }) - 1;
+    if (!match[3] && !ref.startsWith("artifact:")) continue;
+    const index = media.push({ ref, caption: match[4] }) - 1;
     text += markdown.slice(cursor, match.index) + `\uE000${index}\uE001`;
     cursor = end + 1;
   }
