@@ -173,31 +173,41 @@ export function blocksOf(markdown: string): Block[] {
 
 const size = (lines: string[]) => lines.join("\n").length;
 
-/** A table bigger than one message is cut by rows measured as prepared; each part repeats the header. Null when the header and the widest row do not fit together. */
-function cutTable(block: Block, weigh: (line: string) => number, room: Room): Block[] | null {
+/**
+ * A table bigger than one message is cut by rows measured as prepared; each part repeats the header. A row that does not fit beside the
+ * header is left to the line cutter, so it never makes a fitting row be cut. Null when the header alone leaves no room for a row.
+ */
+function cutTable(block: Block, weigh: (line: string) => number, lead: Room, rest: Room): Block[] | null {
   const [first, rule, ...rows] = block.lines,
     header = weigh(first) + weigh(rule) + 1;
-  if (header + rows.reduce((most, row) => Math.max(most, weigh(row)), 0) + 1 > room.chars) return null;
+  if (header + 2 > Math.min(lead.chars, rest.chars)) return null;
   const out: Block[] = [];
   let current: string[] = [],
     length = header;
+  const room = () => (out.length ? rest : lead);
   const flush = () => {
-    if (current.length) out.push({ lines: [first, rule, ...current], kind: "table", count: 2 + current.length });
+    if (current.length || !out.length) out.push({ lines: [first, rule, ...current], kind: "table", count: 2 + current.length });
     current = [];
     length = header;
   };
   for (const row of rows) {
     const add = weigh(row) + 1;
-    if (current.length && (length + add > room.chars || 2 + current.length + 1 > room.blocks)) flush();
+    if (header + add > rest.chars) {
+      flush();
+      out.push({ lines: [row], kind: "text", count: 1 });
+      continue;
+    }
+    if (current.length && (length + add > room().chars || 2 + current.length + 1 > room().blocks)) flush();
+    else if (!current.length && length + add > room().chars) flush();
     current.push(row);
     length += add;
   }
-  flush();
+  if (current.length) flush();
   return out;
 }
 
 /** A block bigger than one message is cut by lines; a fence is closed and reopened. */
-function cut(block: Block, chars: number, blocks: number): Block[] {
+function cut(block: Block, chars: number, blocks: number, lead: Room = { chars, blocks }): Block[] {
   const fence = block.kind === "fence" ? fenceOpener(block.lines[0]) : null,
     open = fence?.marker ?? "",
     // An opening line that is itself most of a message cannot be repeated: the block is cut as plain lines.
@@ -207,7 +217,9 @@ function cut(block: Block, chars: number, blocks: number): Block[] {
     tail = fenced ? [open] : [],
     body = block.lines.slice(head.length, closed ? -1 : undefined),
     kind = block.kind === "table" || (block.kind === "fence" && !fenced) ? "text" : block.kind;
-  const room = Math.max(1, chars - size([...head, ...tail]) - 2);
+  const fixed = size([...head, ...tail]) + 2,
+    room = Math.max(1, chars - fixed),
+    leadRoom = Math.max(1, lead.chars - fixed);
   const out: Block[] = [];
   let current: string[] = [];
   const flush = () => {
@@ -217,14 +229,19 @@ function cut(block: Block, chars: number, blocks: number): Block[] {
   };
   for (const line of body) {
     for (let at = 0, end = 0, first = true; first || at < line.length; at = end, first = false) {
-      end = Math.min(line.length, at + room);
+      const limit = out.length ? room : leadRoom;
+      end = Math.min(line.length, at + limit);
       // Half of a surrogate pair is not text.
       if (end < line.length && end - at > 1 && /[\uD800-\uDBFF]/.test(line[end - 1])) end--;
       // A media placeholder (\uE000n\uE001) is never cut either.
       const open = line.lastIndexOf("\uE000", end - 1);
       if (end < line.length && open > at && line.indexOf("\uE001", open) >= end) end = open;
       const piece = line.slice(at, end);
-      if (current.length && (size(current) + piece.length + 1 > room || head.length + current.length + 1 > blocks)) flush();
+      if (
+        current.length &&
+        (size(current) + piece.length + 1 > limit || head.length + current.length + 1 > (out.length ? blocks : lead.blocks))
+      )
+        flush();
       current.push(piece);
     }
   }
@@ -250,18 +267,21 @@ export function splitRich(
     footBlocks = foot > 0 ? 1 : 0;
   const weigh = (line: string) => escapeText(expand(line), true).length;
   const prepare = (block: Block): Piece => ({ block, markdown: richMarkdown(expand(block.lines.join("\n"))) });
-  // The first block is cut with the header's room kept free, so the header never stands alone before a cut block.
-  const pieces = (block: Block, room: Room = { chars: RICH_CHARS, blocks: RICH_BLOCKS }): Piece[] => {
+  const full: Room = { chars: RICH_CHARS, blocks: RICH_BLOCKS };
+  // The first block is cut with the header's room kept free in its first piece, so the header never stands alone before a cut block.
+  const pieces = (block: Block, lead: Room = full): Piece[] => {
     const piece = prepare(block);
     if (piece.markdown.length <= RICH_CHARS && block.count <= RICH_BLOCKS) return [piece];
-    const rows = block.kind === "table" ? cutTable(block, weigh, room) : null;
-    if (rows) return rows.map(prepare);
+    const rows = block.kind === "table" ? cutTable(block, weigh, lead, full) : null;
+    // A cut that returns the block whole (the preparation changed its shape) goes to the line cutter.
+    if (rows && !(rows.length === 1 && rows[0].lines.length === block.lines.length))
+      return rows.flatMap((row, index) => pieces(row, index ? full : lead));
     const plain = size(block.lines),
-      chars = Math.max(8, Math.floor(Math.min(room.chars, (room.chars * plain) / piece.markdown.length))),
-      cutBlocks = cut(block, chars, room.blocks);
+      chars = Math.max(8, Math.floor(Math.min(RICH_CHARS, (RICH_CHARS * plain) / piece.markdown.length))),
+      cutBlocks = cut(block, chars, RICH_BLOCKS, { chars: Math.max(8, chars - (RICH_CHARS - lead.chars)), blocks: lead.blocks });
     // A cut that makes no progress (a tiny limit) is taken as it is.
     if (cutBlocks.length === 1 && size(cutBlocks[0].lines) >= plain) return [prepare(cutBlocks[0])];
-    return cutBlocks.flatMap((cutBlock) => pieces(cutBlock, room));
+    return cutBlocks.flatMap((cutBlock, index) => pieces(cutBlock, index ? full : lead));
   };
   const parts: Piece[][] = [];
   let current: Piece[] = [],

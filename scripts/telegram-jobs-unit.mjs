@@ -648,6 +648,21 @@ try {
       mixed.every((part) => part.markdown.length <= 32768),
     "a row that fits with its escaped header is not cut",
   );
+  const oneBig = splitRich(`| h |\n|-|\n| ${"x".repeat(29990)} |\n| ${"$".repeat(20000)} |`);
+  assert.ok(
+    oneBig.some((part) => part.source.startsWith("| h |\n|-|\n| xxx") && part.source.includes("x".repeat(29990))) &&
+      oneBig.every((part) => part.markdown.length <= 32768),
+    "an oversized row does not make a fitting row be cut",
+  );
+  const longTable = `| h |\n|-|\n${Array.from({ length: 993 }, (_, i) => `| r${i} |`).join("\n")}`;
+  assert.equal(splitRich(longTable, { head: 30, foot: 30 }).length, 2, "the header's room is kept only in the first message");
+  const shaped = splitRich(`| h |\n|-|\n\uE0000\uE001\n${"|".repeat(20000)}\n${"x".repeat(10000)}`, {
+    expand: (text) => text.replace(/\uE000\d+\uE001/g, ""),
+  });
+  assert.ok(
+    shaped.every((part) => part.markdown.length <= 32768),
+    "a table that expansion turns into prose is measured as prepared",
+  );
   const tableRows = splitRich(`| h |\n|-|\n| ${"x".repeat(30000)} |\n| ${"x".repeat(5000)} |`);
   assert.ok(
     tableRows.length === 2 && tableRows[0].source.includes("x".repeat(30000)) && tableRows[1].source.startsWith("| h |\n|-|\n"),
