@@ -459,6 +459,41 @@ try {
           });
         await closeSettings();
 
+        // 43: Chat display follows a ui-get that lands after it rendered, and the Memory command opens Memory only after a selection
+        const uiOn = async (kit, patch) => kit.rpc({ action: "ui-set", revision: (await kit.rpc({ action: "ui-get" })).revision, patch });
+        await uiOn(local, { showThinking: false });
+        await openProject("work");
+        await press(`[data-cmd="settings"]`);
+        await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
+        await page.waitFor(`document.querySelector('#show-thinking')?.checked === true`, "Chat display on Work Mac");
+        await q(
+          `(() => { Object.keys(localStorage).filter((name) => name.endsWith('pi-ui2-ui')).forEach((name) => localStorage.removeItem(name)); window.__uiGate = new Promise((go) => (window.__uiOpen = go)); window.__uiHeld = false; const real = fetch; window.fetch = async (...args) => { if (args[0] === '/api' && String(args[1]?.body).includes('"ui-get"')) { window.__uiHeld = true; await window.__uiGate; } return real(...args); }; })()`,
+        );
+        await switchTo("");
+        await page.waitFor(`window.__uiHeld === true`, "ui-get held");
+        await new Promise((done) => setTimeout(done, 500)); // Chat display draws from the defaults while this machine's ui is on its way
+        await q(`window.__uiOpen()`);
+        await expect(
+          "43 Chat display follows a late ui-get",
+          `${settingsOn("local")} && document.querySelector('#show-thinking')?.checked === false`,
+        );
+        await q(`window.fetch = fetch.bind(window)`);
+        await uiOn(local, { showThinking: true });
+        await q(`document.querySelector('#settings nav [data-section="appearance"]').click()`);
+        await page.waitFor(`!!document.querySelector('#chat-size-percent')`, "Appearance section");
+        const memoryOpen = `document.querySelector('#center').dataset.focus === 'memory'`;
+        await q(
+          `(() => { const f = document.querySelector('#chat-size-percent'); f.value = f.value === '137' ? '138' : '137'; f.dispatchEvent(new Event('input', { bubbles: true })); window.confirm = () => false; })()`,
+        );
+        await viaPalette("Garden plan › Memory");
+        await new Promise((done) => setTimeout(done, 600));
+        await expect("43 a refused switch does not open Memory", `!(${memoryOpen}) && ${onHost("local")}`);
+        await q(`window.confirm = () => true`);
+        await viaPalette("Garden plan › Memory");
+        await expect("43 an accepted switch opens Memory on the new host", `${memoryOpen} && ${onHost("home")}`);
+        await closeSettings();
+        await openProject("local");
+
         // 38: a ui document from a host is data: a malformed text size is not markup and falls back to 100
         await openProject("local");
         await q(

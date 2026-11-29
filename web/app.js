@@ -454,7 +454,7 @@ setPaletteSource(() => [
             id: `m:${group.key}:${item.id}`,
             label: `${item.name} › Memory`,
             hint: hostHint(group, "memory"),
-            run: () => void open().then(() => emit("open", { kind: "memory" })),
+            run: () => void open().then((opened) => opened && emit("open", { kind: "memory" })),
           },
         ];
       }),

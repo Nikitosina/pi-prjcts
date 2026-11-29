@@ -1161,6 +1161,18 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       body.innerHTML = `${line("How transcripts look in every project, worker and the Host agent.", "Only this display changes: the agents and their context stay the same.")}<div class="field-row"><label class="switch"><input type="checkbox" id="show-thinking" ${showThinking ? "checked" : ""}/> Show thinking</label></div><div class="field-row"><label class="switch"><input type="checkbox" id="tool-summaries" ${toolSummaries.enabled ? "checked" : ""}/> Summarize tool calls</label></div><div class="field-row ts-model-row"><label for="summary-model" class="label">Summary model</label><select id="summary-model"><option value="" ${toolSummaries.model ? "" : "selected"} disabled>Choose a model</option>${options}</select></div>${problem ? `<p class="error-line small">${esc(problem)}</p>` : ""}<p class="muted small ts-data-note">Each finished step's calls get one or two sentences. The host sends their names, arguments and results to the summary model, each cut to a few hundred characters; images and files are never sent. Calls made while this is off are never summarized. Summaries are stored apart from the chat and never reach the agents.</p>${spent ? `<p class="muted small">Used so far: ${esc(spent)}</p>` : ""}`;
     };
     draw();
+    const off = on("ui", () => {
+      if (!alive()) return off();
+      const { showThinking, toolSummaries } = state.ui,
+        thinking = body.querySelector("#show-thinking"),
+        summaries = body.querySelector("#tool-summaries"),
+        model = body.querySelector("#summary-model");
+      if (!thinking || !summaries || !model) return;
+      const focused = document.activeElement;
+      if (thinking !== focused) thinking.checked = showThinking;
+      if (summaries !== focused) summaries.checked = toolSummaries.enabled;
+      if (model !== focused && model.value !== toolSummaries.model) draw();
+    });
     body.addEventListener("change", async (event) => {
       const target = event.target;
       if (target.id === "show-thinking") {
