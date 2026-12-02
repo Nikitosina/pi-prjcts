@@ -136,7 +136,8 @@
     "web/remote-client.js": ["chat-drafts-remote-e2e", "remote-hosts-e2e"],
     "web/follow.js": ["streaming-*", "coordinator-workers-ui-e2e", "worker-chat-ui-e2e", "tool-summaries-e2e"],
     "web/ui.js": ["tool-summaries-e2e"],
-    "web/settings.js": ["tool-summaries-e2e", "plugin-sections-e2e", "plugin-enable-e2e"],
+    "web/model-search.js": ["ui2-settings-e2e"],
+    "web/settings.js": ["tool-summaries-e2e", "ui2-settings-e2e", "plugin-sections-e2e", "plugin-enable-e2e"],
     "web/hostagent.js": ["tool-summaries-e2e", "chat-drafts-e2e", "host-agent-e2e", "composer-paths-e2e"],
     "src/transcript-reader.ts": ["tool-summaries-e2e"],
     "src/host-agent.ts": ["tool-summaries-e2e"]
