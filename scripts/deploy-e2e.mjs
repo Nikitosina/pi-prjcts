@@ -456,7 +456,7 @@ try {
   const oldRevisionDeployer = async (revision) => {
     const dir = join(base, `deployer-${revision.slice(0, 8)}`);
     mkdirSync(dir);
-    execFileSync("/bin/sh", ["-c", `git -C "${clone}" archive ${revision} src package.json | tar -x -C "${dir}"`]);
+    execFileSync("/bin/sh", ["-c", `git -C "${clone}" archive ${revision} src relay web package.json | tar -x -C "${dir}"`]);
     symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
     return (await import(join(dir, "src/deploy.ts"))).deploy;
   };
