@@ -3779,6 +3779,9 @@ table.hotkeys tr.clash td {
 #palette li.on {
   background: var(--accent-soft);
 }
+#palette li.off {
+  opacity: 0.55;
+}
 .pal-empty {
   cursor: default;
 }

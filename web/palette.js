@@ -10,7 +10,7 @@ export function mountPalette(client) {
     results = [],
     searchTimer = 0,
     searchGen = 0;
-  /** Entries come from app.js: { id, label, hint?, cmd?, run() }. */
+  /** Entries come from app.js, given the query: { id, label, hint?, cmd?, pinned? (always shown, on top), disabled?, prompt? (keeps the palette open to ask), run() }. */
   let source = () => [];
   function setPaletteSource(fn) {
     source = fn;
@@ -48,9 +48,13 @@ export function mountPalette(client) {
   }
   function filter(q) {
     const text = q.trim().toLowerCase();
-    items = source()
-      .filter((item) => !text || item.label.toLowerCase().includes(text) || item.hint?.toLowerCase().includes(text))
-      .slice(0, 40);
+    const entries = source(q.trim());
+    items = [
+      ...entries.filter((item) => item.pinned),
+      ...entries.filter(
+        (item) => !item.pinned && (!text || item.label.toLowerCase().includes(text) || item.hint?.toLowerCase().includes(text)),
+      ),
+    ].slice(0, 40);
     results = [];
     active = 0;
     paint();
@@ -78,13 +82,20 @@ export function mountPalette(client) {
       visible()
         .map(
           (item, index) =>
-            `<li role="option" data-index="${index}" aria-selected="${index === active}" class="${index === active ? "on" : ""}"><span class="pal-label">${esc(item.label)}</span>${item.hint ? `<span class="muted small">${esc(item.hint)}</span>` : ""}${item.cmd && binding(item.cmd) ? `<kbd>${esc(display(binding(item.cmd)))}</kbd>` : ""}</li>`,
+            `<li role="option" data-index="${index}" aria-selected="${index === active}" class="${index === active ? "on" : ""}${item.disabled ? " off" : ""}"${item.disabled ? ` aria-disabled="true"` : ""}><span class="pal-label">${esc(item.label)}</span>${item.hint ? `<span class="muted small">${esc(item.hint)}</span>` : ""}${item.cmd && binding(item.cmd) ? `<kbd>${esc(display(binding(item.cmd)))}</kbd>` : ""}</li>`,
         )
         .join("") || `<li class="muted small pal-empty">Nothing found.</li>`;
     list.querySelector(".on")?.scrollIntoView({ block: "nearest" });
   }
   function choose(item) {
     if (!item) return;
+    if (item.prompt) {
+      const input = dialog.querySelector("input");
+      input.value = "";
+      input.placeholder = item.prompt;
+      filter("");
+      return input.focus();
+    }
     closePalette();
     try {
       item.run();
