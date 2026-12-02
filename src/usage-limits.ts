@@ -343,44 +343,54 @@ async function pollKimi(): Promise<Polled> {
   return parseKimiUsage(data);
 }
 
-/** Z.ai GLM Coding Plan quota: `unit` 3 is hours and 6 is weeks. TIME_LIMIT is the MCP and web-search allowance, not a model quota. */
-const ZAI_UNIT_SECONDS: Record<number, number> = { 3: 3600, 6: 7 * 86400 };
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
+/** Z.ai GLM Coding Plan quota. TIME_LIMIT is the MCP and web-search allowance, not a model quota. */
 const ZAI_MODEL_QUOTAS = new Set(["CREDIT_LIMIT", "TOKENS_LIMIT"]);
+/** `unit` 3 is hours and 6 is weeks: only these exact durations are the two windows the bar shows. */
+const zaiWindow = (unit: number | null, number: number | null): LimitWindow | null =>
+  unit === 3 && number === 5 ? "5h" : unit === 6 && number === 1 ? "7d" : null;
+/** Body-level codes Z.ai uses for a missing, invalid or expired token. */
+const ZAI_AUTH_CODES = new Set([401, 1000, 1001, 1002, 1003, 1004]);
 export function parseZaiUsage(data: unknown): Polled {
-  const body = data !== null && typeof data === "object" ? (data as Record<string, any>) : null;
-  if (body?.success === false || (body && body.code !== undefined && body.code !== 200)) {
-    const message = typeof body.msg === "string" ? body.msg : "";
-    if (/token|auth|expired|api.?key/i.test(message))
-      throw new Retry("Z.ai rejected the sign-in. Check the Z.ai API key in Pi", null, true);
-    throw new Retry("Z.ai returned an unreadable usage response");
-  }
-  const limits = body?.data?.limits;
-  if (!Array.isArray(limits)) throw new Retry("Z.ai returned an unreadable usage response");
+  const unreadable = () => new Retry("Z.ai returned an unreadable usage response");
+  const root = asRecord(data);
+  if (!root) throw unreadable();
+  const code = finite(root.code);
+  if (code !== null && ZAI_AUTH_CODES.has(code)) throw new Retry("Z.ai rejected the sign-in. Check the Z.ai API key in Pi", null, true);
+  if (root.success === false || (code !== null && code !== 200)) throw unreadable();
+  const limits = asRecord(root.data)?.limits;
+  if (!Array.isArray(limits)) throw unreadable();
   const samples: Polled = [];
-  for (const raw of limits) {
-    if (!ZAI_MODEL_QUOTAS.has(raw?.type)) continue;
-    const unit = finite(raw.unit),
-      number = finite(raw.number),
-      window = unit === null || number === null || !ZAI_UNIT_SECONDS[unit] ? null : windowForSeconds(ZAI_UNIT_SECONDS[unit] * number);
+  for (const item of limits) {
+    const raw = asRecord(item);
+    if (!raw || typeof raw.type !== "string" || !ZAI_MODEL_QUOTAS.has(raw.type)) continue;
+    const window = zaiWindow(finite(raw.unit), finite(raw.number));
     if (!window || samples.some((sample) => sample.window === window)) continue;
     // `percentage` is rounded to a whole percent; the counters are exact.
     const used = finite(raw.currentValue),
       total = finite(raw.usage),
       percent = used !== null && total !== null && total > 0 ? (used / total) * 100 : finite(raw.percentage);
-    if (percent === null) throw new Retry("Z.ai returned an unreadable usage response");
+    if (percent === null) throw unreadable();
     samples.push({ window, usedPercent: clamp(percent), resetsAt: epochMs(raw.nextResetTime) });
   }
   return samples;
 }
 const zaiUsageUrl = () => process.env.PI_PROJECTS_ZAI_USAGE_URL ?? "https://api.z.ai/api/monitor/usage/quota/limit";
+/** The API key Pi resolves for the `zai` provider (config, environment or auth.json); the host wires it to Pi's model runtime. */
+export type ZaiKeyResolver = () => Promise<string | undefined>;
+let resolveZaiKey: ZaiKeyResolver | null = null;
+export function setZaiKeyResolver(resolver: ZaiKeyResolver | null): void {
+  resolveZaiKey = resolver;
+}
 async function pollZai(): Promise<Polled> {
-  const data = await withToken(
+  return withToken(
     "zai",
     "Z.ai",
-    () => storedKey("zai"),
-    (token) => getJson(zaiUsageUrl(), { Authorization: `Bearer ${token}` }, "Z.ai", "Check the Z.ai API key in Pi"),
+    async () => (await resolveZaiKey?.().catch(() => undefined)) || storedKey("zai"),
+    async (token) =>
+      parseZaiUsage(await getJson(zaiUsageUrl(), { Authorization: `Bearer ${token}` }, "Z.ai", "Check the Z.ai API key in Pi")),
   );
-  return parseZaiUsage(data);
 }
 
 /**
@@ -390,8 +400,7 @@ async function pollZai(): Promise<Polled> {
  */
 export function parseOllamaBalance(data: unknown): { samples: Polled; credits: OllamaReading } {
   const unreadable = () => new Retry("Ollama returned an unreadable balance response");
-  const record = (value: unknown): Record<string, unknown> | null =>
-    value !== null && typeof value === "object" && !Array.isArray(value) ? Object.fromEntries(Object.entries(value)) : null;
+  const record = asRecord;
   const root = record(data),
     included = record(root?.included);
   if (!root || !included) throw unreadable();
@@ -720,8 +729,8 @@ function refreshProvider(provider: LimitProvider, now: number): Promise<void> {
   own.inflight = pollerOf(provider)()
     .then(
       (result) => {
-        // Ollama's reading is the whole account state: a plan change must not leave the old plan's windows behind.
-        if (provider === "ollama") own.samples.clear();
+        // Ollama's and Z.ai's reading is the whole account state: a plan change must not leave the old plan's windows behind.
+        if (provider === "ollama" || provider === "zai") own.samples.clear();
         record(provider, "endpoint", result.samples);
         if (provider === "eliza") own.usage = result.usage ? { ...result.usage, observedAt: Date.now() } : null;
         if (provider === "ollama") own.credits = result.credits ? { ...result.credits, observedAt: Date.now() } : null;

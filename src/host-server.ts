@@ -139,6 +139,7 @@ import {
   setLimitVisibility,
   setLimitsTokenResolver,
   setOllamaKeyResolver,
+  setZaiKeyResolver,
   startCursorLogin,
 } from "./usage-limits.ts";
 import { machineStatus } from "./machine-status.ts";
@@ -2075,6 +2076,12 @@ setOllamaKeyResolver(async () => {
     if (result?.auth.apiKey) return result.auth.apiKey;
   }
   return undefined;
+});
+// Z.ai: the key Pi resolves for the zai provider, from its config, environment or auth.json (never exposed to the browser).
+setZaiKeyResolver(async () => {
+  limitsModels ??= createModelRuntime();
+  const result = await (await limitsModels).getAuth("zai").catch(() => undefined);
+  return result?.auth.apiKey || undefined;
 });
 let web: Awaited<ReturnType<typeof startWeb>> | undefined;
 let inboxError = "Inbox unavailable";

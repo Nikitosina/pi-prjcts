@@ -96,6 +96,25 @@ assert.deepEqual(
   "the MCP allowance is not a model window",
 );
 assert.deepEqual(parseZaiUsage({ code: 200, data: { limits: [zaiLimit("CREDIT_LIMIT", 1, 1)] } }), [], "an unknown unit is no window");
+assert.deepEqual(
+  parseZaiUsage({
+    code: 200,
+    data: {
+      limits: [
+        zaiLimit("CREDIT_LIMIT", 3, 8, { percentage: 90 }),
+        zaiLimit("CREDIT_LIMIT", 6, 2, { percentage: 80 }),
+        zaiLimit("CREDIT_LIMIT", 3, 5, { percentage: 10 }),
+      ],
+    },
+  }).map(({ window, usedPercent }) => ({ window, usedPercent })),
+  [{ window: "5h", usedPercent: 10 }],
+  "only exact 5 hours and 1 week are windows, and others never take their slot",
+);
+assert.throws(
+  () => parseZaiUsage({ code: 500, success: false, msg: "token expired" }),
+  /unreadable usage response/,
+  "text alone is not an auth error",
+);
 assert.equal(parseZaiUsage({ code: 200, data: { limits: [zaiLimit("CREDIT_LIMIT", 3, 5, { nextResetTime: null })] } })[0].resetsAt, null);
 for (const bad of [
   null,

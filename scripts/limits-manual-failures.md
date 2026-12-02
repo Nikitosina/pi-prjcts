@@ -79,13 +79,17 @@ space so a filling disk is visible. Proof: `scripts/machine-status-unit.mjs`, `s
 - O2 A current-plan response (`included.balance_usd` / `allowance_usd`) or a legacy one (`session` / `weekly` remaining percent) is read as the other, or a missing allowance shows 0 % used instead of no percent.
 - O3 An unreadable response shows invented numbers instead of an error; a missing key shows a generic failure instead of saying what to add to Pi.
 
-## Z.ai GLM Coding Plan (usage-limits-unit, usage-limits-recovery-unit, worker-quota-reset-unit, Z1-Z6)
+## Z.ai GLM Coding Plan (usage-limits-unit, usage-limits-recovery-unit, Z1-Z10)
 
 - Z1 The Z.ai key is sent anywhere but the quota endpoint, shown to the browser, or logged.
 - Z2 A `TIME_LIMIT` entry (the MCP and web-search allowance) shows up as a model window, or a `TOKENS_LIMIT` (older plans) entry is dropped.
 - Z3 `unit` 3 (hours) and 6 (weeks) are mixed up, so 5 hours does not read as `5h` or 1 week as `7d`; an unknown unit shows a guessed window.
 - Z4 The rounded `percentage` is used when `currentValue` and `usage` give the exact value, or `0` is shown when neither is present.
 - Z5 A body with `success: false`, a `code` other than 200, or no `limits` array shows invented numbers instead of an error; a 401 or a missing key reads as a transient failure instead of the sign-in states Kimi has.
+- Z7 The key is read only from `auth.json`, so a key Pi resolves from its config or environment gives "No Z.ai sign-in found".
+- Z8 A successful refresh keeps a window the new response no longer has (a weekly window that disappears), or an empty response keeps the old windows; a failed refresh drops them.
+- Z9 A body error is called a rejected key because its text says "token" or "expired"; a body-level auth code skips the retry with a changed credential.
+- Z10 A window of another length (`unit` 3 with `number` 8, `unit` 6 with `number` 2) is shown as `5h` or `7d`, or takes the real window's slot.
 - Z6 `quotaResetAt("zai/...")` ignores an exhausted Z.ai window.
 
 ## Claude: fall back to the Claude Code CLI sign-in (usage-limits-recovery-unit, C1-C6)

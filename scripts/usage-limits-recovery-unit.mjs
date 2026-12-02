@@ -42,6 +42,10 @@ const server = createServer((req, res) => {
     return res.end();
   }
   if (req.url === "/zai") {
+    if (req.headers.authorization === "Bearer zai-old") {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ code: 1002, success: false, msg: "Authorization Token Invalid" }));
+    }
     if (req.headers.authorization !== "Bearer zai-key") {
       res.writeHead(401);
       return res.end("no");
@@ -449,6 +453,55 @@ assert.deepEqual(
 );
 assert.equal(limits.quotaResetAt("zai/glm-4.6"), resetAt, "Z6: an exhausted fresh Z.ai window is a known reset");
 assert.equal(limits.quotaResetAt("zai-other/glm"), undefined);
+
+// Z8: a successful refresh replaces the windows, including when the weekly one disappears or nothing is left; a failed one keeps them.
+const week = { type: "CREDIT_LIMIT", unit: 6, number: 1, usage: 100, currentValue: 30, nextResetTime: resetAt };
+zaiBody = { code: 200, success: true, data: { limits: [zaiBody.data.limits[0], week] } };
+item = await zai(clock() + 3 * GAP, true);
+assert.deepEqual(
+  item.samples.map((sample) => sample.window),
+  ["5h", "7d"],
+);
+zaiBody = { code: 200, success: true, data: { limits: [zaiBody.data.limits[0]] } };
+item = await zai(clock() + 4 * GAP, true);
+assert.deepEqual(
+  item.samples.map((sample) => sample.window),
+  ["5h"],
+  "Z8: the vanished weekly window is gone",
+);
+zaiBody = { code: 200, success: true, data: { limits: [{ type: "TIME_LIMIT", unit: 5, number: 1, percentage: 9 }] } };
+item = await zai(clock() + 5 * GAP, true);
+assert.deepEqual(item.samples, [], "Z8: no model quota keeps no old window");
+zaiBody = { code: 200, success: true, data: { limits: [week] } };
+item = await zai(clock() + 6 * GAP, true);
+assert.deepEqual(
+  item.samples.map((sample) => sample.window),
+  ["7d"],
+);
+zaiBody = { code: 500, success: false, msg: "boom" };
+item = await zai(clock() + 7 * GAP, true);
+assert.match(item.reason, /unreadable usage response/);
+assert.deepEqual(
+  item.samples.map((sample) => sample.window),
+  ["7d"],
+  "Z8: a failed refresh keeps the last windows",
+);
+
+// Z7: a key Pi resolves from its config or environment works without auth.json; Z9: a body-level auth code retries once with a changed key.
+begin();
+rmSync(join(agent, "auth.json"), { force: true });
+zaiBody = { code: 200, success: true, data: { limits: [week] } };
+limits.setZaiKeyResolver(async () => "zai-key");
+item = await zai(clock(), true);
+assert.equal(item.status, "ok", "Z7: resolved key");
+assert.deepEqual(hits, ["Bearer zai-key"]);
+let resolved = ["zai-old", "zai-key"];
+limits.setZaiKeyResolver(async () => resolved.shift() ?? "zai-key");
+hits.length = 0;
+item = await zai(clock() + GAP, true);
+assert.equal(item.status, "ok", "Z9: the retry with the changed key succeeds");
+assert.deepEqual(hits, ["Bearer zai-old", "Bearer zai-key"]);
+limits.setZaiKeyResolver(null);
 
 delete process.env.ELIZA_TOKEN;
 server.close();
