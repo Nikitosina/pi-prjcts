@@ -466,7 +466,7 @@ try {
     lock.packages["node_modules/@earendil-works/pi-durable"].version = version;
     writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
     for (const [path, text] of Object.entries(files)) writeFileSync(join(clone, path), text);
-    commit(`pi-durable ${version}`);
+    git("commit", "-qam", `pi-durable ${version}`, "--allow-empty");
     return git("rev-parse", "HEAD");
   };
   const refusedAcross = async (from, to) => {
