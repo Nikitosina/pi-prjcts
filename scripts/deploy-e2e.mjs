@@ -451,6 +451,31 @@ try {
   } finally {
     process.env.PI_PROJECTS_HOME = hostHome;
   }
+  // G1-G3: Durable 1.6 stores pi.tool v4 and pi.generation v3 that older code cannot read, though the SQLite schema stays 2.
+  const durableAt = (version) => {
+    const file = join(clone, "package-lock.json"),
+      lock = JSON.parse(readFileSync(file, "utf8"));
+    lock.packages["node_modules/@earendil-works/pi-durable"].version = version;
+    writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
+    commit(`pi-durable ${version}`);
+    return git("rev-parse", "HEAD");
+  };
+  const refusedAcross = async (from, to) => {
+    const target = (durableAt(from), recordHostSha(git("rev-parse", "HEAD")), durableAt(to));
+    const before = commands.length;
+    const refused = await deploy(deps);
+    assert.equal(refused.ok, false, `${from} to ${to} must be refused: ${JSON.stringify(refused)}`);
+    assert.equal(refused.rolledBack, false);
+    assert.equal(refused.sha, target);
+    assert.match(refused.reason, /manual upgrade|consistent project-home backup/);
+    assert.ok(
+      commands.slice(before).every((line) => /^checkout: git (status|rev-parse|show) /.test(line)),
+      "a refusal only reads the checkout",
+    );
+  };
+  await refusedAcross("1.5.2", "1.6.1");
+  await refusedAcross("1.4.0", "1.6.0");
+  await refusedAcross("1.3.0", "1.4.0");
   console.log("deploy-e2e ok");
 } finally {
   await request({ action: "shutdown" }, false).catch(() => {});

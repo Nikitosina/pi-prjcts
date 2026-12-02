@@ -66,7 +66,7 @@ type PluginLib = {
 };
 ```
 
-Use these instead of importing your own copies. Durable tools and documents only work with the host's instances. The host pins Pi Durable and Chord 1.4.0 and typebox 1.3.27 in its `package.json`; a test may import the same versions directly, as the [example test](examples/notes/index.test.mjs) does, but the plugin itself takes them from `api.lib`.
+Use these instead of importing your own copies. Durable tools and documents only work with the host's instances. The host pins Pi Durable and Chord 1.7.0 and typebox 1.3.27 in its `package.json`; a test may import the same versions directly, as the [example test](examples/notes/index.test.mjs) does, but the plugin itself takes them from `api.lib`.
 
 ## Capabilities
 

@@ -40,3 +40,9 @@ An Approve or Follow PRs pull can move the checkout the running host started fro
 - D6 A deploy that could not start is silent: it must reach the pull line, `deploy.log`, the host log and the owner's Telegram.
 - D7 A pull while the host is stopping starts a deploy.
 - W1 The web UI reads `web/` from disk per request, so a pulled but undeployed change reaches browsers before the host that answers them (see `ui2-web-failures.md` S12).
+
+## Data generations
+
+- G1 The boundary guard compares only the SQLite schema, so a deploy from Durable 1.5 to 1.6 (pi.tool v4, pi.generation v3, unreadable by older code, same SQLite schema 2) restarts the host and offers a code-only rollback that cannot work.
+- G2 A deploy across the schema 2 boundary (1.3 to 1.4) stops being refused after the guard compares generations.
+- G3 A refusal still runs commands or stops the host before it answers. Proof: `deploy-e2e.mjs`, the last step (G1-G3).

@@ -106,7 +106,7 @@ A plugin that still provides `web` loads without it; the host log says `web (bro
 
 - There is no published type package. The types are `src/plugin-types.ts` at the host's commit. A TypeScript plugin inside this repository can `import type { HostPluginApi } from "../../src/plugin-types.ts"`, as `plugins/simulator` does; a plugin elsewhere reads that file for the types.
 - The contract changes with the host. Before you deploy a new host version, run `plugin check` for each configured plugin from that version's checkout.
-- The host currently uses Pi Durable and Chord 1.4.0. Durable tools return `output`, not `content`; an adapter for a Pi coding-agent or MCP tool maps `content` to `output`. Plugin tasks replace `runtime.sleep()` with a phase-ending `sleepUntil(until, checkpoint, context)` and handle the `sleeping` status.
+- The host currently uses Pi Durable and Chord 1.7.0. Durable tools return `output`, not `content`; an adapter for a Pi coding-agent or MCP tool maps `content` to `output`. Plugin tasks replace `runtime.sleep()` with a phase-ending `sleepUntil(until, checkpoint, context)` and handle the `sleeping` status.
 - Retired fields still load: the host ignores `follow.autoMerge` with one log line, and ignores `vcs.readHeads`, `vcs.readHeadMarker` and `workspace.readHeadEntry`.
 
 ## Current limits

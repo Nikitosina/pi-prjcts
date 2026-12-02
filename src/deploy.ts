@@ -18,6 +18,15 @@ const DurableLock = Type.Object({
   }),
 });
 
+/**
+ * Which stored data a Pi Durable release writes, by the generation older code cannot read: 1.4 migrated SQLite to schema 2,
+ * 1.6 writes pi.tool v4 and pi.generation v3 (the schema stays 2). A deploy never crosses a generation with a code-only rollback.
+ */
+export function durableDataGeneration(version: string): 1 | 2 | 3 {
+  const minor = Number(version.split(".")[1]);
+  return minor >= 6 ? 3 : minor >= 4 ? 2 : 1;
+}
+
 /** Hours of the local day, end exclusive; a window that ends before it starts wraps midnight, equal hours mean always. */
 export type DeployWindow = { startHour: number; endHour: number };
 export const DEFAULT_DEPLOY_WINDOW: DeployWindow = { startHour: 2, endHour: 7 };
@@ -190,18 +199,17 @@ export async function deploy(deps: DeployDeps): Promise<DeployResult> {
         await deps.tell(`${HOST_LABEL}\nDeploy of ${sha.slice(0, 8)} failed: ${result.reason}`).catch(() => {});
         return result;
       };
-      const schemaAt = async (revision: string) => {
+      const generationAt = async (revision: string) => {
         const lock = parse(DurableLock, JSON.parse(await git("show", `${revision}:package-lock.json`)));
-        const version = lock.packages["node_modules/@earendil-works/pi-durable"].version;
-        return Number(version.split(".")[1]) >= 4 ? 2 : 1;
+        return durableDataGeneration(lock.packages["node_modules/@earendil-works/pi-durable"].version);
       };
-      if ((await schemaAt(previous)) !== (await schemaAt(sha)))
+      if ((await generationAt(previous)) !== (await generationAt(sha)))
         return fail({
           ok: false,
           sha,
           rolledBack: false,
           reason:
-            "Pi Durable SQLite schema changes cannot use code-only rollback. Take a consistent project-home backup and perform a manual upgrade; restore that backup before downgrading.",
+            "Pi Durable storage changes (SQLite schema or stored data formats) cannot use code-only rollback. Take a consistent project-home backup and perform a manual upgrade; restore that backup before downgrading.",
         });
       const changed = await lockfileChanged(previous, sha);
       const checkDir = join(home(), "deploy-check");
