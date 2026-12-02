@@ -1,7 +1,7 @@
 // A PR typed into ⌘K: what it names, and which review provider of the project serves it. Pure, so scripts can import it.
 
 const BARE = /^#?([1-9][0-9]{0,8})$/;
-// `.../review/<n>[/details]` (Arcanum), `.../pull/<n>[/files]` (GitHub): the part before <n> must equal the provider's own link.
+// `.../review/<n>[/details]` , `.../pull/<n>[/files]`: the part before <n> must equal the provider's own link.
 const LINK_PATH = /^(.*\/(?:review|pull)\/)([1-9][0-9]{0,8})(?:\/[^/]+)?\/?$/;
 
 /** { id, link: { origin, prefix } | null } for a number, `#n` or a PR URL; null for anything else. */
