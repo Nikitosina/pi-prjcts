@@ -30,10 +30,11 @@ const kit = await createKit("pr-review", {
 });
 kit.initRepo();
 const f = reviewFixture(kit.root, kit.workspace, kit.core);
-Object.assign(kit.hostEnv, f.env);
+Object.assign(kit.hostEnv, f.env, { PI_PROJECTS_PLUGINS: new URL("./fixtures/review-host-plugin", import.meta.url).pathname });
 await kit.run(async () => {
   const id = await kit.createProject("Review");
 
+  const other = await kit.createProject("Other");
   const page = await kit.openPage(await kit.webUrl(id));
   await page.waitFor(`document.body.dataset.ready === "1"`, "inbox");
   const typeInPalette = (value) =>
@@ -52,13 +53,22 @@ await kit.run(async () => {
   await page.waitFor(`!!document.querySelector('#palette[open] input')`, "palette");
   await page.waitFor(`/Review a PR/.test(document.querySelector('#palette').innerText)`, "static entry once the provider is known");
   await page.shot("01-palette-empty", { force: true });
-  await typeInPalette("https://a.yandex-team.ru/review/17448468/details");
+  await typeInPalette("https://review.other.example/review/17448468/details");
   await page.waitFor(`document.querySelector('#palette li')?.innerText.includes('Review PR #17448468')`, "arcanum entry");
   const [unserved] = await rows();
   assert.ok(unserved.off && /no provider/.test(unserved.text), unserved.text);
   await page.shot("02-palette-arcanum-unserved", { force: true });
   await press("Enter");
-  await page.waitFor(`document.body.innerText.includes('No review provider of this project serves https://a.yandex-team.ru')`, "toast");
+  await page.waitFor(`document.body.innerText.includes('No review provider of this project serves https://review.other.example')`, "toast");
+  assert.ok(
+    await page.evaluate(
+      `document.querySelector('#palette').open && document.querySelector('#palette input').value === 'https://review.other.example/review/17448468/details'`,
+    ),
+    "a disabled entry keeps the palette open with the query",
+  );
+  await page.evaluate(`document.querySelector('#palette li[aria-disabled]').click()`);
+  assert.ok(await page.evaluate(`document.querySelector('#palette').open`), "clicking a disabled entry keeps the palette open");
+  await page.evaluate(`document.querySelector('#palette').close()`);
   assert.ok(await page.evaluate(`!document.querySelector('.rv-room')`));
   await page.evaluate(`document.querySelector('[data-cmd="palette"]').click()`);
   await page.waitFor(`!!document.querySelector('#palette[open] input')`, "palette again");
@@ -74,6 +84,38 @@ await kit.run(async () => {
   );
   await page.waitFor(`!!document.querySelector('.rv-room .rv-paths')`, "review files");
   await page.shot("04-review-room", { force: true });
+
+  await page.evaluate(`document.querySelector('[data-cmd="palette"]').click()`);
+  await page.waitFor(`!!document.querySelector('#palette[open] input')`, "palette for the Arcanum link");
+  await typeInPalette("https://a.yandex-team.ru/review/17448468/details");
+  await page.waitFor(`document.querySelector('#palette li')?.innerText.includes('Review PR #17448468')`, "arcanum entry");
+  const [arcanum] = await rows();
+  assert.ok(!arcanum.off && /ReviewHost/.test(arcanum.text), arcanum.text);
+  await page.shot("05-palette-arcanum", { force: true });
+  await press("Enter");
+  await page.waitFor(
+    `!!document.querySelector('.rv-room') && /Colleague change 17448468|#17448468/.test(document.querySelector('.rv-room').innerText)`,
+    "review room of the Arcanum PR",
+  );
+  await page.waitFor(`document.querySelector('.rv-room').innerText.includes('colleague.txt')`, "Arcanum files");
+  await page.shot("06-review-room-arcanum", { force: true });
+
+  await page.evaluate(`document.querySelector('[data-cmd="palette"]').click()`);
+  await page.waitFor(`!!document.querySelector('#palette[open] input')`, "palette for the stale check");
+  await typeInPalette("https://github.com/acme/review/pull/7");
+  await page.waitFor(`document.querySelector('#palette li')?.innerText.includes('Review PR #7')`, "entry before the switch");
+  await page.evaluate(`document.querySelector('[data-project="${other}"]').click()`);
+  await page.waitFor(
+    `document.querySelector('.tree-project.selected [data-project]')?.dataset.project === ${JSON.stringify(other)}`,
+    "other project",
+  );
+  assert.ok(
+    !(await rows()).some((row) => /Review PR/.test(row.text)),
+    "a palette entry built for another project is gone after the switch",
+  );
+  await page.evaluate(`document.querySelector('#palette').close()`);
+  await page.evaluate(`document.querySelector('[data-project="${id}"]').click()`);
+  await page.waitFor(`document.querySelector('.tree-project.selected [data-project]')?.dataset.project === ${JSON.stringify(id)}`, "back");
 
   const read = (action, opts = {}) => kit.rpc({ action: `pr-review-${action}`, id, provider: "github", pr: "7", ...opts });
   for (const [action, opts] of [
@@ -229,6 +271,8 @@ await kit.run(async () => {
     { provider: "arc", canReview: true, urlTemplate: "https://a.yandex-team.ru/review/{id}" },
     { provider: "local", canReview: false, urlTemplate: "https://a.yandex-team.ru/review/{id}" },
     { provider: "bare", canReview: true, urlTemplate: "#{id}" },
+    { provider: "detailed", canReview: true, urlTemplate: "https://detail.example/review/{id}/details" },
+    { provider: "slashed", canReview: true, urlTemplate: "https://slash.example/pull/{id}/" },
   ];
   const target = (text, rows = []) => reviewTarget(parsePrReference(text), providers, rows);
   for (const [text, expected] of [
@@ -237,6 +281,14 @@ await kit.run(async () => {
     ["  https://github.com/acme/calendar/pull/42/files?x=1#y ", { provider: "github", id: "42" }],
     ["#12", { provider: "github", id: "12" }],
     ["12", { provider: "github", id: "12" }],
+    ["https://github.com/Acme/Calendar/pull/42", { provider: "github", id: "42" }],
+    ["https://github.com/acme/calendar/pull/42/commits/abcdef1", { provider: "github", id: "42" }],
+    ["https://github.com/acme/calendar/pull/42/commits", { provider: "github", id: "42" }],
+    ["https://github.com/acme/calendar/pull/42/checks", { provider: "github", id: "42" }],
+    ["https://github.com/acme/calendar/pull/42/", { provider: "github", id: "42" }],
+    ["https://detail.example/review/5", { provider: "detailed", id: "5" }],
+    ["https://detail.example/review/5/details", { provider: "detailed", id: "5" }],
+    ["https://slash.example/pull/6/files", { provider: "slashed", id: "6" }],
   ])
     assert.deepEqual({ provider: target(text).provider, id: target(text).id }, expected, text);
   assert.equal(target("7", [{ canReview: true, id: "7", provider: "arc" }]).provider, "arc");
@@ -253,6 +305,8 @@ await kit.run(async () => {
     "#1 and #2",
     "javascript:alert(1)//review/1",
     "https://a.yandex-team.ru/review/1/x/y",
+    "https://a.yandex-team.ru/review/42/typo",
+    "https://github.com/acme/calendar/pull/42/commits/not-a-sha",
     "https://a.yandex-team.ru/review/",
   ])
     assert.equal(parsePrReference(text), null, text);

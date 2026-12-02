@@ -1,7 +1,7 @@
 // ⌘K: search chats, projects and commands in one list; also full-text search of the selected project (`search`).
 import { clip, esc } from "./format.js";
 import { display, binding } from "./hotkeys.js";
-import { fail, state } from "./state.js";
+import { fail, on, state } from "./state.js";
 
 export function mountPalette(client) {
   const dialog = document.querySelector("#palette");
@@ -16,6 +16,10 @@ export function mountPalette(client) {
     source = fn;
   }
   const paletteOpen = () => dialog.open;
+  // Entries are built for one project; the list is rebuilt for the one just selected.
+  on("select", () => {
+    if (dialog.open) filter(dialog.querySelector("input").value);
+  });
   function openPalette() {
     dialog.innerHTML = `<div class="palette"><div class="pal-input"><span class="glyph" aria-hidden="true">⌕</span><input type="text" aria-label="Search chats, projects and commands" placeholder="Search chats, projects, commands…" /><kbd>Esc</kbd></div><ul role="listbox" aria-label="Results"></ul></div>`;
     dialog.showModal();
@@ -89,6 +93,7 @@ export function mountPalette(client) {
   }
   function choose(item) {
     if (!item) return;
+    if (item.disabled) return item.run();
     if (item.prompt) {
       const input = dialog.querySelector("input");
       input.value = "";

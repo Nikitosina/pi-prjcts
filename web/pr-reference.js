@@ -1,39 +1,38 @@
 // A PR typed into ⌘K: what it names, and which review provider of the project serves it. Pure, so scripts can import it.
 
 const BARE = /^#?([1-9][0-9]{0,8})$/;
-// `.../review/<n>[/details]` , `.../pull/<n>[/files]`: the part before <n> must equal the provider's own link.
-const LINK_PATH = /^(.*\/(?:review|pull)\/)([1-9][0-9]{0,8})(?:\/[^/]+)?\/?$/;
+// A PR link ends in <n>, then at most one known page; pasted and provider links are reduced the same way before they are compared.
+const LINK_PATH = /^(.*\/(?:review|pull)\/)([1-9][0-9]{0,8})(?:\/(?:files|checks|details|commits(?:\/[0-9a-f]{4,40})?))?\/?$/;
+
+/** { origin, prefix, id } of a PR link; owner and repository are case-insensitive, as GitHub's are. */
+function linkOf(href) {
+  let url;
+  try {
+    url = new URL(href);
+  } catch {
+    return null;
+  }
+  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
+  const path = LINK_PATH.exec(url.pathname);
+  return path ? { origin: url.origin, prefix: path[1].toLowerCase(), id: path[2] } : null;
+}
 
 /** { id, link: { origin, prefix } | null } for a number, `#n` or a PR URL; null for anything else. */
 export function parsePrReference(text) {
   const input = String(text ?? "").trim();
   const bare = BARE.exec(input);
   if (bare) return { id: bare[1], link: null };
-  let url;
-  try {
-    url = new URL(input);
-  } catch {
-    return null;
-  }
-  if (url.protocol !== "https:" && url.protocol !== "http:") return null;
-  const path = LINK_PATH.exec(url.pathname);
-  return path ? { id: path[2], link: { origin: url.origin, prefix: path[1] } } : null;
+  const link = linkOf(input);
+  return link ? { id: link.id, link } : null;
 }
 
 function serves(provider, reference) {
   if (!provider.canReview) return false;
-  try {
-    const own = new URL(String(provider.urlTemplate).replace("{id}", reference.id));
-    return own.origin === reference.link.origin && own.pathname === reference.link.prefix + reference.id;
-  } catch {
-    return false;
-  }
+  const own = linkOf(String(provider.urlTemplate).replace("{id}", reference.id));
+  return !!own && own.id === reference.id && own.origin === reference.link.origin && own.prefix === reference.link.prefix;
 }
 
-/**
- * `providers` are the project's `prs` entries, `rows` its listed PRs. Null when the project has no review provider (nothing to offer);
- * otherwise { id, provider?, label, hint, problem? }: a URL no provider serves has no provider and says why, it never falls back.
- */
+// A URL no provider serves gets no provider and a reason; it never falls back to the first one.
 export function reviewTarget(reference, providers, rows) {
   const reviewers = providers.filter((p) => p.canReview);
   if (!reference || !reviewers.length) return null;
