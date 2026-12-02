@@ -1,7 +1,7 @@
 // Settings overlay (⌘,): left nav with a letter hotkey and a Project/Host scope label per item; the core four (Context, Model,
 // Prompt, Tools) per profile; Automations as cards; Host sections. Every section reads and writes the host directly.
 import { addHostControl, hostSwitcher } from "./host-switcher.js";
-import { searchModels } from "./model-search.js";
+import { RESULT_LIMIT, searchModels } from "./model-search.js";
 import { ago, clip, esc, oneLine, shortModel, size, tokens, usd } from "./format.js";
 import { bindings, cancelCapture, captureNext, conflicts, display, paintHints, DEFAULTS } from "./hotkeys.js";
 import { emit, inline, on, stale, state, toast } from "./state.js";
@@ -973,7 +973,8 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
       }
       if (event.target.closest("[data-show-all]")) {
         search.all = true;
-        return draw();
+        draw();
+        return body.querySelector(`[data-t="${t}"] .tier-results li:nth-child(${RESULT_LIMIT + 1}) button`)?.focus();
       }
       const add = event.target.closest("[data-add]");
       if (add) {

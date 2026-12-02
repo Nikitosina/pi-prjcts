@@ -609,7 +609,10 @@ await kit.run(async () => {
     "T9 a substring match ranks after an id prefix",
     searchModels([entry("a/x-glm"), entry("b/glm-1")], "glm", []).shown[0].ref === "b/glm-1",
   );
-  check("T9 a provider match outranks id prefixes", searchModels([...crowded, entry("zai/other")], "zai", []).shown[0].provider === "zai");
+  check(
+    "T9 a provider match outranks id prefixes",
+    searchModels([entry("a/zai-model"), ...crowded, entry("zai/other")], "zai", []).shown[0].provider === "zai",
+  );
   const everything = searchModels(crowded, "glm", [], Infinity);
   check(
     "T9 show all reaches every zai model with credentials",
