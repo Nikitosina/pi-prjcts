@@ -20,11 +20,12 @@ const DurableLock = Type.Object({
 
 /**
  * Which stored data a Pi Durable release writes, by the generation older code cannot read: 1.4 migrated SQLite to schema 2,
- * 1.6 writes pi.tool v4 and pi.generation v3 (the schema stays 2). A deploy never crosses a generation with a code-only rollback.
+ * 1.5 moves pi.live to v2, 1.6 writes pi.tool v4 and pi.generation v3 (the schema stays 2), all in place when a project opens.
+ * A deploy never crosses a generation with a code-only rollback.
  */
-export function durableDataGeneration(version: string): 1 | 2 | 3 {
+export function durableDataGeneration(version: string): 1 | 2 | 3 | 4 {
   const minor = Number(version.split(".")[1]);
-  return minor >= 6 ? 3 : minor >= 4 ? 2 : 1;
+  return minor >= 6 ? 4 : minor === 5 ? 3 : minor === 4 ? 2 : 1;
 }
 
 /** Hours of the local day, end exclusive; a window that ends before it starts wraps midnight, equal hours mean always. */

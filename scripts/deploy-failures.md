@@ -43,6 +43,6 @@ An Approve or Follow PRs pull can move the checkout the running host started fro
 
 ## Data generations
 
-- G1 The boundary guard compares only the SQLite schema, so a deploy from Durable 1.5 to 1.6 (pi.tool v4, pi.generation v3, unreadable by older code, same SQLite schema 2) restarts the host and offers a code-only rollback that cannot work.
-- G2 A deploy across the schema 2 boundary (1.3 to 1.4) stops being refused after the guard compares generations.
-- G3 A refusal still runs commands or stops the host before it answers. Proof: `deploy-e2e.mjs`, the last step (G1-G3).
+- G1 The boundary guard compares only the SQLite schema, so a deploy from Durable 1.4 to 1.5 (pi.live v2), 1.5 to 1.6 (pi.tool v4, pi.generation v3) or 1.4 to 1.7 passes though older code cannot read the new data, and the code-only rollback it offers cannot work.
+- G2 The deployer that runs belongs to the revision the host runs, not the target: a first crossing is judged by that old guard, so the guard must ship, and be deployed, before the upgrade that crosses. A test that imports the new deployer for both ends misses it.
+- G3 A refusal still runs commands beyond reading the checkout, or stops the host, before it answers. Proof: the last steps of `deploy-e2e.mjs` (G1-G3), with the deployer extracted from the running revision and the pairs 1.3-1.4, 1.4-1.5, 1.5-1.6, 1.4-1.7 and 1.3-1.7; same-generation versions share a generation.
