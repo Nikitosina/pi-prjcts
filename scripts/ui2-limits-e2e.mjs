@@ -63,7 +63,16 @@ const setMachine = (ssdFreeGb) =>
   writeFileSync(machineFixture, JSON.stringify({ ram: { usedGb: 21.4, totalGb: 64 }, cpu: 37, ssd: 91, ssdFreeGb, battery: 82 }));
 setMachine(120);
 const setClaude = (usedPercent) =>
-  writeFileSync(fixture, JSON.stringify({ claude: [{ window: "5h", usedPercent, resetsAt: Date.now() + 2 * 3600e3 }] }));
+  writeFileSync(
+    fixture,
+    JSON.stringify({
+      claude: [{ window: "5h", usedPercent, resetsAt: Date.now() + 2 * 3600e3 }],
+      zai: [
+        { window: "5h", usedPercent: 18, resetsAt: Date.now() + 3 * 3600e3 },
+        { window: "7d", usedPercent: 42, resetsAt: Date.now() + 4 * 86400e3 },
+      ],
+    }),
+  );
 setClaude(42);
 Object.assign(kit.hostEnv, {
   PI_PROJECTS_LIMITS_FIXTURE: fixture,
@@ -242,6 +251,17 @@ try {
     );
     check("M10 after the refresh the keyboard is still on the button", await page.evaluate(`document.activeElement === ${button}`));
     await page.shot("03-refreshed", { force: true });
+    await page.evaluate(`${item("zai")}.focus()`);
+    await page.waitFor(popOpen, "Z.ai details on keyboard focus");
+    const zaiDetail = await popText();
+    check(
+      "Z.ai shows in the status line with its 5h and 7d windows in the details",
+      /Z\.ai 7d.*42%/.test(refreshed) && /Z\.ai/.test(zaiDetail) && /5h.*18%/.test(zaiDetail) && /7d.*42%/.test(zaiDetail),
+      { refreshed, zaiDetail },
+    );
+    await page.shot("03a-zai-details", { force: true });
+    await page.evaluate(`document.activeElement.blur()`);
+    await page.waitFor(`!${popOpen}`, "Z.ai details close on blur");
     await page.evaluate(`${item("ollama")}.focus()`);
     await page.waitFor(popOpen, "Ollama details on keyboard focus");
     const ollamaDetail = await page.evaluate(`document.querySelector('#limit-detail').innerText`);
@@ -383,6 +403,8 @@ try {
     // Ollama is the third reading on the bar; hiding it leaves only Claude for the steps below.
     await rpc({ action: "limits-visibility", provider: "ollama", visible: false });
     await page.waitFor(`!/Ollama/.test(document.querySelector('#statusline').innerText)`, "Ollama hidden here");
+    await rpc({ action: "limits-visibility", provider: "zai", visible: false });
+    await page.waitFor(`!/Z\\.ai/.test(document.querySelector('#statusline').innerText)`, "Z.ai hidden here");
 
     // A change saved elsewhere (another browser, the Host agent, the classic inbox) reaches this page without a reload. A second UI2
     // tab is not opened here: each tab holds several streams and Chrome's per-host connection cap would stall it.
@@ -398,7 +420,7 @@ try {
     );
     check(
       "M17 with every reading hidden the status line keeps its refresh button and Providers keeps every row",
-      allHidden?.label === "Refresh subscription limits" && allHidden.text === "limits" && allHidden.rows === 6,
+      allHidden?.label === "Refresh subscription limits" && allHidden.text === "limits" && allHidden.rows === 7,
       allHidden,
     );
     await page.shot("07-all-hidden", { force: true });
