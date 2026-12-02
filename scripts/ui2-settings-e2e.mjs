@@ -598,18 +598,23 @@ await kit.run(async () => {
   // T9: the Add model search keeps every match reachable: ranked, with a count of the hidden ones.
   const entry = (ref, available = true) => ({ ref, name: ref.split("/")[1], provider: ref.split("/")[0], available });
   const crowded = [
-    ...["cursor", "ollama-cloud", "openrouter"].flatMap((provider) =>
-      Array.from({ length: 12 }, (_, n) => entry(`${provider}/vendor-glm-${n}`)),
-    ),
+    ...["cursor", "ollama-cloud", "openrouter"].flatMap((provider) => Array.from({ length: 12 }, (_, n) => entry(`${provider}/glm-${n}`))),
     entry("zai/glm-4.7"),
     entry("zai/glm-5.3-highspeed"),
     entry("zai/glm-keyless", false),
   ];
   const glm = searchModels(crowded, "glm", []);
   check("T9 a cut list counts what it hides", glm.shown.length + glm.hidden === 38 && glm.hidden > 0, glm.hidden);
-  check("T9 an id prefix outranks a substring match", glm.shown[0].ref.startsWith("zai/glm-"), glm.shown[0]?.ref);
+  check(
+    "T9 a substring match ranks after an id prefix",
+    searchModels([entry("a/x-glm"), entry("b/glm-1")], "glm", []).shown[0].ref === "b/glm-1",
+  );
+  check("T9 a provider match outranks id prefixes", searchModels([...crowded, entry("zai/other")], "zai", []).shown[0].provider === "zai");
   const everything = searchModels(crowded, "glm", [], Infinity);
-  check("T9 every zai model with credentials is reachable", everything.shown.filter((item) => item.ref.startsWith("zai/")).length === 2);
+  check(
+    "T9 show all reaches every zai model with credentials",
+    everything.shown.filter((item) => item.ref.startsWith("zai/")).length === 2 && !everything.hidden,
+  );
   check(
     "T9 a provider match ranks first",
     searchModels(crowded, "zai", []).shown.every((item) => item.provider === "zai"),

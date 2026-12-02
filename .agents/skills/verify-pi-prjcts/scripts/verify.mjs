@@ -2337,7 +2337,7 @@ const journeys = {
     );
     await delay(300);
     await page.shot(dir, "11b-settings-tiers-search");
-    record("side-effect", "tier search 'glm' lists zai/glm-4.7 first and says how many more are hidden");
+    record("side-effect", "tier search 'glm' lists zai/glm-4.7 and says how many more are hidden");
     await page.evaluate(`(() => { const i = document.querySelector('#settings .tier-edit [data-add-search]'); i.select(); })()`);
     await page.cdp("Input.insertText", { text: "fallback-model" });
     await page.waitFor(`!!document.querySelector('#settings [data-add="fake/fallback-model"]')`, "model search result");
