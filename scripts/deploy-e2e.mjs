@@ -451,6 +451,54 @@ try {
   } finally {
     process.env.PI_PROJECTS_HOME = hostHome;
   }
+  // G1-G3: the deployer that runs is the one in the running checkout's revision, so it alone must refuse a Durable data boundary.
+  // The target's own code (here a stub deployer with no guard) is never consulted, and the SQLite schema stays 2 across 1.4 to 1.7.
+  const oldRevisionDeployer = async (revision) => {
+    const dir = join(base, `deployer-${revision.slice(0, 8)}`);
+    mkdirSync(dir);
+    execFileSync("/bin/sh", ["-c", `git -C "${clone}" archive ${revision} src package.json | tar -x -C "${dir}"`]);
+    symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
+    return (await import(join(dir, "src/deploy.ts"))).deploy;
+  };
+  const durableAt = (version, files = {}) => {
+    const file = join(clone, "package-lock.json"),
+      lock = JSON.parse(readFileSync(file, "utf8"));
+    lock.packages["node_modules/@earendil-works/pi-durable"].version = version;
+    writeFileSync(file, JSON.stringify(lock, null, 2) + "\n");
+    for (const [path, text] of Object.entries(files)) writeFileSync(join(clone, path), text);
+    commit(`pi-durable ${version}`);
+    return git("rev-parse", "HEAD");
+  };
+  const refusedAcross = async (from, to) => {
+    const running = durableAt(from),
+      oldDeploy = (recordHostSha(running), await oldRevisionDeployer(running)),
+      target = durableAt(to, { "src/deploy.ts": "export {};\n" }),
+      before = commands.length,
+      refused = await oldDeploy(deps);
+    assert.equal(refused.ok, false, `${from} to ${to} must be refused: ${JSON.stringify(refused)}`);
+    assert.equal(refused.rolledBack, false);
+    assert.equal(refused.sha, target);
+    assert.match(refused.reason, /manual upgrade|consistent project-home backup/);
+    assert.ok(
+      commands.slice(before).every((line) => /^checkout: git (status|rev-parse|show) /.test(line)),
+      "a refusal only reads the checkout",
+    );
+  };
+  for (const [from, to] of [
+    ["1.3.0", "1.4.0"],
+    ["1.4.0", "1.5.0"],
+    ["1.5.2", "1.6.1"],
+    ["1.4.0", "1.7.0"],
+    ["1.3.0", "1.7.0"],
+  ])
+    await refusedAcross(from, to);
+  const { durableDataGeneration } = await import("../src/deploy.ts");
+  for (const [a, b] of [
+    ["1.4.0", "1.4.9"],
+    ["1.6.0", "1.7.0"],
+    ["1.3.0", "1.2.1"],
+  ])
+    assert.equal(durableDataGeneration(a), durableDataGeneration(b), `${a} and ${b} share a generation`);
   console.log("deploy-e2e ok");
 } finally {
   await request({ action: "shutdown" }, false).catch(() => {});
