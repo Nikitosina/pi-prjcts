@@ -78,7 +78,8 @@ export function createMcpOAuth(name: string, url: string, settings: McpOAuthSett
         throw failed();
       }
     },
-    settled: () => provider.settled(),
+    // Cleanup only: a rejection here must never replace the sanitized error or keep the caller from closing its client.
+    settled: () => provider.settled().catch(() => {}),
   };
 }
 

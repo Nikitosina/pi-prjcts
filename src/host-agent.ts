@@ -158,7 +158,7 @@ export async function openHostAgent(input: {
         models,
         registry,
         settings: { stream: { timeoutMs: 300_000 }, retry: { maxRetries: 3 }, followUpMode: "all", afterFailedRun: "continue" },
-        onReport: (error) => input.report(errorText(error)),
+        onReport: ({ error }) => input.report(errorText(error)),
       },
       context,
     );
@@ -327,8 +327,10 @@ export async function openHostAgent(input: {
       },
       async watchLive(onFrame, onEnd) {
         assertOpen();
-        let last = "";
-        const stopWatching = await watchLiveViews(
+        let last = "",
+          ended = false,
+          stop: (() => void) | undefined;
+        stop = await watchLiveViews(
           root,
           context,
           (value) => {
@@ -339,12 +341,12 @@ export async function openHostAgent(input: {
             onFrame(frame);
           },
           () => {
-            liveWatchers.delete(stop);
+            ended = true;
+            if (stop) liveWatchers.delete(stop);
             onEnd();
           },
         );
-        const stop = () => stopWatching();
-        liveWatchers.add(stop);
+        if (!ended) liveWatchers.add(stop);
         return stop;
       },
       close() {

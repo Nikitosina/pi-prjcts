@@ -3341,8 +3341,10 @@ export async function openDurableProject(input: {
       },
       watchLive: async (onFrame, onEnd, id) => {
         assertOpen();
-        let last = "";
-        const stopWatch = await watchLiveViews(
+        let last = "",
+          ended = false,
+          stop: (() => void) | undefined;
+        stop = await watchLiveViews(
           (await resolveChat(id)).conversation,
           context,
           (view) => {
@@ -3354,12 +3356,12 @@ export async function openDurableProject(input: {
             }
           },
           () => {
-            liveWatchers.delete(stop);
+            ended = true;
+            if (stop) liveWatchers.delete(stop);
             onEnd();
           },
         );
-        const stop = () => stopWatch();
-        liveWatchers.add(stop);
+        if (!ended) liveWatchers.add(stop);
         return stop;
       },
       close: () => {
@@ -3747,33 +3749,31 @@ async function snapshot(
 ): Promise<DurableProjectSnapshot> {
   const identity = await harness.snapshot(DurableProjectIdentity, root.id, context);
   if (!identity?.projectId || identity.coordinatorConversationId === null) throw new Error("Durable project identity is missing");
-  {
-    // Unsettled inputs of this chat come from the live inspection; nothing here visits another conversation or scans a history.
-    const active = (await harness.inspect(context)).submissions.filter((item) => item.type === "input" && item.conversationId === chat.id);
-    const submissions = await Promise.all(active.map((item) => projectSubmission(harness, chat, Number(item.id)))),
-      frame = await readLiveFrame(chat, context);
-    return {
-      project,
-      identities: { projectId: identity.projectId, coordinatorConversationId: identity.coordinatorConversationId },
-      chatId: chatIdValue,
-      chats,
-      coordinator: {
-        busy: submissions.some((submission) => submission.status === "placed"),
-        submissions,
-        history: await readTranscriptPage(
-          coordinatorStorageSource(storage, context, (await harness.snapshot(AdmittedInputs, chat.id, context))?.ids ?? []),
-          Number(chat.id),
-          { display: displayText, messageText },
-        ),
-        context: {
-          tokens: contextTokens((await chat.context(context)).messages),
-          ...windows,
-          compacting: frame.compacting,
-          compactionFailure: frame.compactionFailure,
-        },
+  // Unsettled inputs of this chat come from the live inspection; nothing here visits another conversation or scans a history.
+  const active = (await harness.inspect(context)).submissions.filter((item) => item.type === "input" && item.conversationId === chat.id);
+  const submissions = await Promise.all(active.map((item) => projectSubmission(harness, chat, Number(item.id)))),
+    frame = await readLiveFrame(chat, context);
+  return {
+    project,
+    identities: { projectId: identity.projectId, coordinatorConversationId: identity.coordinatorConversationId },
+    chatId: chatIdValue,
+    chats,
+    coordinator: {
+      busy: submissions.some((submission) => submission.status === "placed"),
+      submissions,
+      history: await readTranscriptPage(
+        coordinatorStorageSource(storage, context, (await harness.snapshot(AdmittedInputs, chat.id, context))?.ids ?? []),
+        Number(chat.id),
+        { display: displayText, messageText },
+      ),
+      context: {
+        tokens: contextTokens((await chat.context(context)).messages),
+        ...windows,
+        compacting: frame.compacting,
+        compactionFailure: frame.compactionFailure,
       },
-    };
-  }
+    },
+  };
 }
 
 /** Threshold % = where compaction starts (background), generation blocks only when the answer reserve is reached; absent fields keep pi-durable defaults. */

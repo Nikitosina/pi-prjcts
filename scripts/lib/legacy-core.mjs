@@ -15,7 +15,15 @@ function installedDependencies(repo, base) {
   mkdirSync(staging, { mode: 0o700 });
   writeFileSync(join(staging, "package.json"), git(repo, "show", `${base}:package.json`));
   writeFileSync(join(staging, "package-lock.json"), lock);
-  execFileSync("npm", ["ci", "--no-audit", "--no-fund"], { cwd: staging, stdio: "ignore" });
+  const home = join(staging, ".install-home");
+  mkdirSync(home);
+  // Its own HOME and cache, and only PATH from the caller: no Pi variables, npm settings or registry tokens reach the install.
+  execFileSync("npm", ["ci", "--no-audit", "--no-fund"], {
+    cwd: staging,
+    stdio: "ignore",
+    env: { PATH: process.env.PATH, HOME: home, npm_config_cache: join(home, "cache"), npm_config_userconfig: join(home, ".npmrc") },
+  });
+  rmSync(home, { recursive: true, force: true });
   try {
     renameSync(staging, target);
   } catch {
