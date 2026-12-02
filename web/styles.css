@@ -3009,6 +3009,8 @@ details.small-field select {
   border: 1px solid var(--line);
   border-radius: var(--r-s);
   background: var(--raised);
+  max-height: 320px;
+  overflow-y: auto;
 }
 .tier-results button {
   display: flex;

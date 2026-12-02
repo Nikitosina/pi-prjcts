@@ -1,6 +1,7 @@
 // Settings overlay (⌘,): left nav with a letter hotkey and a Project/Host scope label per item; the core four (Context, Model,
 // Prompt, Tools) per profile; Automations as cards; Host sections. Every section reads and writes the host directly.
 import { addHostControl, hostSwitcher } from "./host-switcher.js";
+import { RESULT_LIMIT, searchModels } from "./model-search.js";
 import { ago, clip, esc, oneLine, shortModel, size, tokens, usd } from "./format.js";
 import { bindings, cancelCapture, captureNext, conflicts, display, paintHints, DEFAULTS } from "./hotkeys.js";
 import { emit, inline, on, stale, state, toast } from "./state.js";
@@ -890,23 +891,18 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     if (!alive()) return;
     const catalog = new Map(data.catalog.map((item) => [item.ref, item]));
     let tiers = structuredClone(data.tiers),
-      search = { t: -1, q: "" };
+      search = { t: -1, q: "", all: false };
     const dirty = () => JSON.stringify(tiers) !== JSON.stringify(data.tiers);
     unsaved = dirty;
     const price = (item) =>
       `${tokens(item.contextWindow)}${Number.isFinite(item.inputCost) ? ` · ${usd(item.inputCost)}/${usd(item.outputCost)} per M` : ""}`;
-    const matches = (tier) => {
-      const q = search.q.toLowerCase().trim();
-      if (!q) return [];
-      return data.catalog
-        .filter((item) => item.available && !tier.models.includes(item.ref) && `${item.ref} ${item.name}`.toLowerCase().includes(q))
-        .slice(0, 8);
-    };
+    const matches = (tier) =>
+      search.q.trim() ? searchModels(data.catalog, search.q, tier.models, search.all ? Infinity : undefined) : { shown: [], hidden: 0 };
     const draw = () => {
       const changed = dirty();
       body.innerHTML = `${line("Ordered models per tier; the first is preferred, the rest are the fallback order.", "Drag a model or use the arrows. On a quota or rate limit, work moves down the list and never back. A model without credentials shows struck through. A tier a project uses cannot be removed.")}${tiers
         .map((tier, t) => {
-          const found = search.t === t ? matches(tier) : [];
+          const found = search.t === t ? matches(tier) : { shown: [], hidden: 0 };
           return `<section class="tier-edit" data-t="${t}"><header><input class="tier-letter-input mono" data-field="letter" value="${esc(tier.letter)}" maxlength="2" aria-label="Letter of ${esc(tier.name)}" /><input class="tier-name-input" data-field="name" value="${esc(tier.name)}" maxlength="40" aria-label="Name of tier ${esc(tier.id)}" /><span class="muted small mono">${esc(tier.id)}</span><span class="grow"></span><button type="button" class="link-btn small" data-remove-tier aria-label="Remove tier ${esc(tier.name)}">Remove tier</button></header><ol>${tier.models
             .map((ref, m) => {
               const item = catalog.get(ref) ?? { ref };
@@ -914,7 +910,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
             })
             .join(
               "",
-            )}</ol>${tier.models.length ? "" : `<p class="muted small">Add at least one model before saving.</p>`}<div class="tier-add"><input type="search" data-add-search placeholder="Add model: search ${data.catalog.filter((item) => item.available).length} with credentials" aria-label="Add model to ${esc(tier.name)}" value="${search.t === t ? esc(search.q) : ""}" />${found.length ? `<ul class="tier-results" role="listbox">${found.map((item) => `<li><button type="button" role="option" data-add="${esc(item.ref)}"><span class="mono">${esc(item.ref)}</span><span class="muted small">${price(item)}</span></button></li>`).join("")}</ul>` : search.t === t && search.q.trim() ? `<p class="muted small">No model with credentials matches.</p>` : ""}</div></section>`;
+            )}</ol>${tier.models.length ? "" : `<p class="muted small">Add at least one model before saving.</p>`}<div class="tier-add"><input type="search" data-add-search placeholder="Add model: search ${data.catalog.filter((item) => item.available).length} with credentials" aria-label="Add model to ${esc(tier.name)}" value="${search.t === t ? esc(search.q) : ""}" />${found.shown.length ? `<ul class="tier-results" role="listbox">${found.shown.map((item) => `<li><button type="button" role="option" data-add="${esc(item.ref)}"><span class="mono">${esc(item.ref)}</span><span class="muted small">${price(item)}</span></button></li>`).join("")}</ul>${found.hidden ? `<p class="muted small">${found.hidden} more, refine the search or <button type="button" class="link-btn" data-show-all>show all</button>.</p>` : ""}` : search.t === t && search.q.trim() ? `<p class="muted small">No model with credentials matches.</p>` : ""}</div></section>`;
         })
         .join(
           "",
@@ -946,7 +942,7 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
     body.addEventListener("input", (event) => {
       const t = Number(event.target.closest("[data-t]")?.dataset.t ?? -1);
       if (event.target.matches("[data-add-search]")) {
-        search = { t, q: event.target.value };
+        search = { t, q: event.target.value, all: false };
         draw();
         focusSearch(t);
       } else if (event.target.dataset.field) tiers[t][event.target.dataset.field] = event.target.value;
@@ -975,10 +971,15 @@ ${live.compactionFailure && !live.compacting ? `<details class="compaction-failu
         tiers[t].models.splice(m, 1);
         return draw();
       }
+      if (event.target.closest("[data-show-all]")) {
+        search.all = true;
+        draw();
+        return body.querySelector(`[data-t="${t}"] .tier-results li:nth-child(${RESULT_LIMIT + 1}) button`)?.focus();
+      }
       const add = event.target.closest("[data-add]");
       if (add) {
         tiers[t].models.push(add.dataset.add);
-        search = { t, q: "" };
+        search = { t, q: "", all: false };
         draw();
         return focusSearch(t);
       }

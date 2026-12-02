@@ -285,6 +285,24 @@ async function launch() {
               maxTokens: 4096,
             })),
           },
+          ...Object.fromEntries(
+            ["cursor", "ollama-cloud", "openrouter", "zai"].map((provider) => [
+              provider,
+              {
+                baseUrl: `http://127.0.0.1:${run.fakePort}/v1`,
+                apiKey: "fake",
+                api: "openai-completions",
+                models: Array.from({ length: provider === "zai" ? 2 : 12 }, (_, n) => ({
+                  id: provider === "zai" ? `glm-${n + 4}.7` : `vendor-glm-${n}`,
+                  name: `GLM ${n}`,
+                  reasoning: false,
+                  input: ["text"],
+                  contextWindow: 128000,
+                  maxTokens: 4096,
+                })),
+              },
+            ]),
+          ),
         },
       }),
     );
@@ -2311,6 +2329,16 @@ const journeys = {
     await page.waitFor(`!!document.querySelector('#settings .tier-edit [data-add-search]')`, "tiers editor");
     const tierBefore = (await rpc(run, { action: "tiers-get" })).tiers[0];
     await page.click("#settings .tier-edit [data-add-search]");
+    await page.cdp("Input.insertText", { text: "glm" });
+    await page.waitFor(`!!document.querySelector('#settings [data-add="zai/glm-4.7"]')`, "zai model among the glm results");
+    await page.waitFor(
+      `/\\d+ more, refine the search/.test(document.querySelector('#settings .tier-add')?.innerText ?? '')`,
+      "hidden count",
+    );
+    await delay(300);
+    await page.shot(dir, "11b-settings-tiers-search");
+    record("side-effect", "tier search 'glm' lists zai/glm-4.7 and says how many more are hidden");
+    await page.evaluate(`(() => { const i = document.querySelector('#settings .tier-edit [data-add-search]'); i.select(); })()`);
     await page.cdp("Input.insertText", { text: "fallback-model" });
     await page.waitFor(`!!document.querySelector('#settings [data-add="fake/fallback-model"]')`, "model search result");
     await page.click('#settings [data-add="fake/fallback-model"]');
