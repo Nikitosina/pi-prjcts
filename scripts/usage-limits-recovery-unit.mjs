@@ -24,6 +24,7 @@ let mode = "ok",
   onElizaResponse = () => {},
   onLimitedResponse = () => {};
 const hits = [];
+let zaiBody = {};
 const usage = {
   five_hour: { utilization: 33, resets_at: "2030-01-01T00:00:00Z" },
   seven_day: { utilization: 12, resets_at: "2030-01-02T00:00:00Z" },
@@ -39,6 +40,14 @@ const server = createServer((req, res) => {
     onLimitedResponse();
     res.writeHead(429, { "retry-after": retryAfter });
     return res.end();
+  }
+  if (req.url === "/zai") {
+    if (req.headers.authorization !== "Bearer zai-key") {
+      res.writeHead(401);
+      return res.end("no");
+    }
+    res.writeHead(200, { "content-type": "application/json" });
+    return res.end(JSON.stringify(zaiBody));
   }
   const eliza = req.url === "/eliza";
   if (req.headers.authorization !== `${eliza ? "OAuth" : "Bearer"} ${accepted}`) {
@@ -61,6 +70,7 @@ const server = createServer((req, res) => {
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 process.env.PI_PROJECTS_CLAUDE_USAGE_URL = process.env.PI_PROJECTS_CODEX_USAGE_URL = `http://127.0.0.1:${server.address().port}/usage`;
+process.env.PI_PROJECTS_ZAI_USAGE_URL = `http://127.0.0.1:${server.address().port}/zai`;
 process.env.PI_PROJECTS_ELIZA_USAGE_URL = `http://127.0.0.1:${server.address().port}/eliza`;
 const limits = await import("../src/usage-limits.ts");
 const { limitsSnapshot, resetLimitsForTest, MANUAL_COOLDOWN_MS } = limits;
@@ -409,6 +419,36 @@ useClaudeCode("not json");
 item = await claude(clock(), true);
 assert.match(item.reason, /rejected the sign-in/, "C5: an unreadable Claude Code credential leaves Pi's reason");
 limits.setClaudeCodeCredentialReader?.(null);
+
+// 10. Z.ai reads its API key from Pi's auth.json (Z1, Z5, Z6): missing key and a rejected key are signed-out states, a good key reads the windows.
+const zai = async (now, refresh) => (await limitsSnapshot(now, refresh)).providers.find((item) => item.provider === "zai");
+const resetAt = Date.now() + HOUR;
+zaiBody = {
+  code: 200,
+  success: true,
+  data: {
+    limits: [{ type: "CREDIT_LIMIT", unit: 3, number: 5, usage: 2000, currentValue: 2000, percentage: 100, nextResetTime: resetAt }],
+  },
+};
+begin();
+rmSync(join(agent, "auth.json"), { force: true });
+item = await zai(clock(), true);
+assert.equal(item.status, "unavailable");
+assert.match(item.reason, /No Z\.ai sign-in found/, "Z5: no key");
+writeFileSync(join(agent, "auth.json"), JSON.stringify({ zai: { type: "api_key", key: "zai-wrong" } }));
+item = await zai(clock() + GAP, true);
+assert.equal(item.status, "unavailable");
+assert.match(item.reason, /Z\.ai rejected the sign-in \(HTTP 401\)/, "Z5: a 401");
+assert.doesNotMatch(JSON.stringify(item), /zai-wrong/, "Z1: no key in the snapshot");
+writeFileSync(join(agent, "auth.json"), JSON.stringify({ zai: { type: "api_key", key: "zai-key" } }));
+item = await zai(clock() + 2 * GAP, true);
+assert.equal(item.status, "ok");
+assert.deepEqual(
+  item.samples.map(({ window, usedPercent, resetsAt }) => ({ window, usedPercent, resetsAt })),
+  [{ window: "5h", usedPercent: 100, resetsAt: resetAt }],
+);
+assert.equal(limits.quotaResetAt("zai/glm-4.6"), resetAt, "Z6: an exhausted fresh Z.ai window is a known reset");
+assert.equal(limits.quotaResetAt("zai-other/glm"), undefined);
 
 delete process.env.ELIZA_TOKEN;
 server.close();

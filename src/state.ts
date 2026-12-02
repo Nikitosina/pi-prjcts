@@ -1237,6 +1237,7 @@ export const Request = Type.Union([
         Type.Literal("eliza"),
         Type.Literal("kimi"),
         Type.Literal("ollama"),
+        Type.Literal("zai"),
       ]),
       visible: Type.Boolean(),
     },

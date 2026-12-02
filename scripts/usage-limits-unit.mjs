@@ -34,6 +34,7 @@ const {
   windowForSeconds,
   parseElizaUsage,
   parseKimiUsage,
+  parseZaiUsage,
   parseOllamaBalance,
   ollamaCloudProviderIds,
   setOllamaKeyResolver,
@@ -68,8 +69,49 @@ assert.deepEqual(parseKimiUsage({ usages: { limit_5h: { used_ratio: 2, reset_tim
   resetsAt: null,
 });
 
+// Z.ai: model quotas are CREDIT_LIMIT (current plans) and TOKENS_LIMIT (older); TIME_LIMIT is the MCP allowance. unit 3 = hours, 6 = weeks, reset in epoch ms.
+const zaiLimit = (type, unit, number, extra = {}) => ({ type, unit, number, percentage: 1, nextResetTime: 1796206052195, ...extra });
+const zaiSamples = parseZaiUsage({
+  code: 200,
+  success: true,
+  data: {
+    level: "lite",
+    limits: [
+      zaiLimit("CREDIT_LIMIT", 3, 5, { usage: 2000, currentValue: 4, remaining: 1995, nextResetTime: 1796206052195 }),
+      zaiLimit("CREDIT_LIMIT", 6, 1, { percentage: 50, nextResetTime: 1796792751983 }),
+      zaiLimit("TIME_LIMIT", 5, 1, { percentage: 99, nextResetTime: 1 }),
+    ],
+  },
+});
+assert.deepEqual(zaiSamples, [
+  { window: "5h", usedPercent: 0.2, resetsAt: 1796206052195 },
+  { window: "7d", usedPercent: 50, resetsAt: 1796792751983 },
+]);
+assert.deepEqual(parseZaiUsage({ code: 200, data: { limits: [zaiLimit("TOKENS_LIMIT", 3, 5, { percentage: 130 })] } }), [
+  { window: "5h", usedPercent: 100, resetsAt: 1796206052195 },
+]);
+assert.deepEqual(
+  parseZaiUsage({ code: 200, data: { limits: [zaiLimit("TIME_LIMIT", 5, 1)] } }),
+  [],
+  "the MCP allowance is not a model window",
+);
+assert.deepEqual(parseZaiUsage({ code: 200, data: { limits: [zaiLimit("CREDIT_LIMIT", 1, 1)] } }), [], "an unknown unit is no window");
+assert.equal(parseZaiUsage({ code: 200, data: { limits: [zaiLimit("CREDIT_LIMIT", 3, 5, { nextResetTime: null })] } })[0].resetsAt, null);
+for (const bad of [
+  null,
+  "x",
+  {},
+  { code: 200 },
+  { code: 200, data: {} },
+  { code: 200, data: { limits: [zaiLimit("CREDIT_LIMIT", 3, 5, { percentage: "bad" })] } },
+  { code: 500, msg: "boom", data: { limits: [] } },
+  { code: 200, success: false, data: { limits: [] } },
+])
+  assert.throws(() => parseZaiUsage(bad), /unreadable usage response|rejected the sign-in/, JSON.stringify(bad));
+assert.throws(() => parseZaiUsage({ code: 1001, success: false, msg: "Authorization Token Missing" }), /rejected the sign-in/);
+
 // Visibility is instance-wide, durable and independent. A damaged file fails open to the established all-visible default.
-assert.deepEqual(limitsVisibility(), { claude: true, codex: true, cursor: true, eliza: true, kimi: true, ollama: true });
+assert.deepEqual(limitsVisibility(), { claude: true, codex: true, cursor: true, eliza: true, kimi: true, ollama: true, zai: true });
 // Ollama /api/balance: both documented `included` shapes. Remaining percent becomes used percent; nothing is invented.
 const legacy = parseOllamaBalance({
   included: {
@@ -168,11 +210,11 @@ balanceServer.close();
 resetLimitsForTest();
 setLimitVisibility("claude", false);
 setLimitVisibility("kimi", false);
-assert.deepEqual(limitsVisibility(), { claude: false, codex: true, cursor: true, eliza: true, kimi: false, ollama: true });
+assert.deepEqual(limitsVisibility(), { claude: false, codex: true, cursor: true, eliza: true, kimi: false, ollama: true, zai: true });
 setLimitVisibility("claude", true);
 assert.equal(limitsVisibility().claude, true);
 writeFileSync(join(dir, "projects", "limits-visibility.json"), "not json");
-assert.deepEqual(limitsVisibility(), { claude: true, codex: true, cursor: true, eliza: true, kimi: true, ollama: true });
+assert.deepEqual(limitsVisibility(), { claude: true, codex: true, cursor: true, eliza: true, kimi: true, ollama: true, zai: true });
 
 // Eliza: sum actual monthly cost across usage buckets. The account and UTC calendar-month bounds come from the response and documented reset rule.
 const october = Date.parse("2026-10-26T18:00:00Z");

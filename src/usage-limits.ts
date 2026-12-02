@@ -13,7 +13,7 @@ import { home, saveJson } from "./state.ts";
  *   headers  - rate-limit headers on responses Pi already receives (pi-ai `onResponse`)
  *   endpoint - read-only GET of the provider's own usage endpoint with the login Pi or the Codex CLI already holds
  */
-export type LimitProvider = "claude" | "codex" | "cursor" | "eliza" | "kimi" | "ollama";
+export type LimitProvider = "claude" | "codex" | "cursor" | "eliza" | "kimi" | "ollama" | "zai";
 /** "mo" is Cursor's monthly billing cycle. */
 export type LimitWindow = "5h" | "7d" | "mo";
 export type LimitSample = {
@@ -55,9 +55,10 @@ const LABELS: Record<LimitProvider, string> = {
   eliza: "Eliza",
   kimi: "Kimi",
   ollama: "Ollama",
+  zai: "Z.ai",
 };
 export type LimitVisibility = Record<LimitProvider, boolean>;
-const DEFAULT_VISIBILITY: LimitVisibility = { claude: true, codex: true, cursor: true, eliza: true, kimi: true, ollama: true };
+const DEFAULT_VISIBILITY: LimitVisibility = { claude: true, codex: true, cursor: true, eliza: true, kimi: true, ollama: true, zai: true };
 const visibilityPath = () => join(home(), "limits-visibility.json");
 /** Display only: hidden providers are refreshed with the others, so a later re-enable shows the same numbers. */
 export function limitsVisibility(): LimitVisibility {
@@ -182,7 +183,9 @@ export function quotaResetAt(model: string, now = Date.now()): number | undefine
         ? "cursor"
         : model.startsWith("kimi-coding/")
           ? "kimi"
-          : undefined;
+          : model.startsWith("zai/")
+            ? "zai"
+            : undefined;
   if (!provider) return undefined;
   const resets = [...(state.get(provider)?.samples.values() ?? [])].flatMap((sample) =>
     sample.usedPercent >= 100 &&
@@ -338,6 +341,46 @@ async function pollKimi(): Promise<Polled> {
     (token) => getJson(kimiUsageUrl(), { Authorization: `Bearer ${token}` }, "Kimi", "Log in to kimi-coding with /login"),
   );
   return parseKimiUsage(data);
+}
+
+/** Z.ai GLM Coding Plan quota: `unit` 3 is hours and 6 is weeks. TIME_LIMIT is the MCP and web-search allowance, not a model quota. */
+const ZAI_UNIT_SECONDS: Record<number, number> = { 3: 3600, 6: 7 * 86400 };
+const ZAI_MODEL_QUOTAS = new Set(["CREDIT_LIMIT", "TOKENS_LIMIT"]);
+export function parseZaiUsage(data: unknown): Polled {
+  const body = data !== null && typeof data === "object" ? (data as Record<string, any>) : null;
+  if (body?.success === false || (body && body.code !== undefined && body.code !== 200)) {
+    const message = typeof body.msg === "string" ? body.msg : "";
+    if (/token|auth|expired|api.?key/i.test(message))
+      throw new Retry("Z.ai rejected the sign-in. Check the Z.ai API key in Pi", null, true);
+    throw new Retry("Z.ai returned an unreadable usage response");
+  }
+  const limits = body?.data?.limits;
+  if (!Array.isArray(limits)) throw new Retry("Z.ai returned an unreadable usage response");
+  const samples: Polled = [];
+  for (const raw of limits) {
+    if (!ZAI_MODEL_QUOTAS.has(raw?.type)) continue;
+    const unit = finite(raw.unit),
+      number = finite(raw.number),
+      window = unit === null || number === null || !ZAI_UNIT_SECONDS[unit] ? null : windowForSeconds(ZAI_UNIT_SECONDS[unit] * number);
+    if (!window || samples.some((sample) => sample.window === window)) continue;
+    // `percentage` is rounded to a whole percent; the counters are exact.
+    const used = finite(raw.currentValue),
+      total = finite(raw.usage),
+      percent = used !== null && total !== null && total > 0 ? (used / total) * 100 : finite(raw.percentage);
+    if (percent === null) throw new Retry("Z.ai returned an unreadable usage response");
+    samples.push({ window, usedPercent: clamp(percent), resetsAt: epochMs(raw.nextResetTime) });
+  }
+  return samples;
+}
+const zaiUsageUrl = () => process.env.PI_PROJECTS_ZAI_USAGE_URL ?? "https://api.z.ai/api/monitor/usage/quota/limit";
+async function pollZai(): Promise<Polled> {
+  const data = await withToken(
+    "zai",
+    "Z.ai",
+    () => storedKey("zai"),
+    (token) => getJson(zaiUsageUrl(), { Authorization: `Bearer ${token}` }, "Z.ai", "Check the Z.ai API key in Pi"),
+  );
+  return parseZaiUsage(data);
 }
 
 /**
@@ -662,6 +705,7 @@ const POLLERS: Record<LimitProvider, () => Promise<PollResult>> = {
   eliza: pollEliza,
   kimi: async () => ({ samples: await pollKimi() }),
   ollama: pollOllama,
+  zai: async () => ({ samples: await pollZai() }),
 };
 const pollerOf = (provider: LimitProvider): (() => Promise<PollResult>) => fixture(provider) ?? POLLERS[provider];
 
