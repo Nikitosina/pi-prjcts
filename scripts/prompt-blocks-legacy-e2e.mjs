@@ -1,18 +1,15 @@
 // E2E: agents prepared by a host from before prompt blocks (base commit 9f4ee13) after the upgrade (scripts/prompt-blocks-failures.md P8).
 // An agent whose stored prompt is not exactly what the current inputs rebuild stays on the prompt it started with and says why.
 // The base's host contract is no longer the current contract blocks, so no agent prepared by it rebuilds any more. Fakes only.
-import { cpSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { legacyCore } from "./lib/legacy-core.mjs";
 
 const BASE = "9f4ee13";
 const repo = process.cwd(),
-  core = join(realpathSync(tmpdir()), `prompt-blocks-legacy-core-${randomUUID()}`);
-mkdirSync(core, { mode: 0o700 });
-execFileSync("/bin/sh", ["-c", `git -C "${repo}" archive ${BASE} src web web-ui2 relay package.json tsconfig.json | tar -x -C "${core}"`]);
-symlinkSync(join(repo, "node_modules"), join(core, "node_modules"));
+  oldHost = legacyCore(repo, BASE, "prompt-blocks-legacy"),
+  core = oldHost.core;
 process.env.PI_PROJECTS_CORE = core;
 
 const { createKit, call, say } = await import("./lib/e2e-kit.mjs");
@@ -49,8 +46,7 @@ try {
 
     // Upgrade: the same home, now on this branch's code.
     await kit.stopHost();
-    rmSync(join(core, "src"), { recursive: true, force: true });
-    cpSync(join(repo, "src"), join(core, "src"), { recursive: true });
+    oldHost.upgrade(["src"]);
     kit.startHost();
     await kit.waitHost();
     const agent = async (marker) => (await rpc({ action: "jobs-snapshot", id })).agents.find((item) => item.brief.includes(marker));
@@ -117,5 +113,5 @@ try {
     check("P8 and says why", scoutState?.state === "frozen" && /does not match/.test(scoutState.reason ?? ""), scoutState);
   });
 } finally {
-  if (existsSync(core)) rmSync(core, { recursive: true, force: true });
+  oldHost.remove();
 }
