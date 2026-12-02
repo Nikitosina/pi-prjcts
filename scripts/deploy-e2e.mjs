@@ -460,6 +460,7 @@ try {
     symlinkSync(join(repo, "node_modules"), join(dir, "node_modules"));
     return (await import(join(dir, "src/deploy.ts"))).deploy;
   };
+  const deployerSource = readFileSync(join(clone, "src/deploy.ts"), "utf8");
   const durableAt = (version, files = {}) => {
     const file = join(clone, "package-lock.json"),
       lock = JSON.parse(readFileSync(file, "utf8"));
@@ -470,7 +471,7 @@ try {
     return git("rev-parse", "HEAD");
   };
   const refusedAcross = async (from, to) => {
-    const running = durableAt(from),
+    const running = durableAt(from, { "src/deploy.ts": deployerSource }),
       oldDeploy = (recordHostSha(running), await oldRevisionDeployer(running)),
       target = durableAt(to, { "src/deploy.ts": "export {};\n" }),
       before = commands.length,
