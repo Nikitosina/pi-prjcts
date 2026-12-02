@@ -441,8 +441,8 @@ on("leave-focus", () => {
 });
 
 const hostHint = (group, kind) => (remoteGroups() ? `${kind} · ${group.name ?? ""}` : kind);
-setPaletteSource(() => [
-  ...reviewEntries(),
+setPaletteSource((query) => [
+  ...reviewEntries(query),
   ...groups
     .filter((group) => group.client && online(group))
     .flatMap((group) =>

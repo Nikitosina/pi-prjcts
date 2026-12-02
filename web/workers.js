@@ -4,6 +4,7 @@ import { uuid } from "./api.js";
 import { clip, dur, esc, oneLine, shortModel, tokens } from "./format.js";
 import { emit, fail, on, project, stale, state, toast } from "./state.js";
 import { follower } from "./follow.js";
+import { parsePrReference, reviewTarget } from "./pr-reference.js";
 
 export function mountWorkers(client, chat, media) {
   const { forgetReveals, morph, transcriptClick, transcriptFocus, transcriptHtml } = chat;
@@ -356,11 +357,12 @@ export function mountWorkers(client, chat, media) {
   // ---------------------------------------------------------------------------------------------------------------- PRs
 
   let reviewProviders = [];
+  let prProviders = []; // the project's `prs` entries: which provider serves a typed PR URL
   let prItems = []; // the PR rows on the page, in order: `data-merge-pr` is an index into it
   const merging = new Set(); // provider:id of merge requests being sent
   // Another project's rows must not stay clickable while its PRs load: Merge would pair them with the new project.
   on("select", ({ projectId }) => {
-    if (prItems[0]?.projectId !== projectId) reviewProviders = [];
+    if (prItems[0]?.projectId !== projectId) reviewProviders = prProviders = [];
     if (!prItems.length || prItems[0].projectId === projectId) return;
     prItems = [];
     renderPrs();
@@ -402,7 +404,8 @@ export function mountWorkers(client, chat, media) {
     const projectId = state.projectId;
     const prs = await client.call("prs", { id: projectId }).catch(() => null);
     if (stale(gen)) return;
-    reviewProviders = (prs?.providers ?? []).filter((p) => p.canReview).map((p) => p.provider);
+    prProviders = prs?.providers ?? [];
+    reviewProviders = prProviders.filter((p) => p.canReview).map((p) => p.provider);
     prItems = (prs?.providers ?? []).flatMap((provider) =>
       (provider.prs ?? []).map((pr) => ({
         ...pr,
@@ -655,10 +658,28 @@ export function mountWorkers(client, chat, media) {
   function openReview(provider, id) {
     emit("open", { kind: "pr", provider, id });
   }
-  function reviewEntries() {
-    return prItems
+  /** `text` is the palette query: a PR reference on top, "Review a PR…" while nothing is typed. Nothing for a project without a review provider. */
+  function reviewEntries(text = "") {
+    const owned = prItems
       .filter((p) => p.canReview)
       .map((p) => ({ id: `review:${prKey(p)}`, label: `Review #${p.id} · ${p.title}`, run: () => openReview(p.provider, p.id) }));
+    if (!prProviders.some((p) => p.canReview)) return owned;
+    const target = reviewTarget(parsePrReference(text), prProviders, prItems);
+    if (target) {
+      const { problem, provider, id } = target;
+      return [
+        {
+          id: "review:typed",
+          label: target.label,
+          hint: target.hint,
+          pinned: true,
+          disabled: !!problem,
+          run: () => (problem ? toast(problem) : openReview(provider, id)),
+        },
+        ...owned,
+      ];
+    }
+    return [{ id: "review:ask", label: "Review a PR…", hint: "paste a number or URL", prompt: "Paste a PR number or URL…" }, ...owned];
   }
   on("review-reference", (id) => {
     const provider = prItems.find((p) => p.canReview && p.id === id)?.provider ?? reviewProviders[0];
