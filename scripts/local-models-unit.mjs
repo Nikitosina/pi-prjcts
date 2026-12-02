@@ -28,6 +28,11 @@ try {
   const live = await liveModelRuntime();
   const old = live.models.getModel("local", "one");
   assert.equal(old.contextWindow, 10000);
+  const { tierCatalog } = await import("../src/host-documents.ts");
+  const glm = (await tierCatalog()).find((item) => item.ref === "zai/glm-5.4");
+  assert.ok(glm, "the built-in catalog of Pi SDK 1.7.0 lists zai/glm-5.4 in the tier catalog");
+  assert.equal(glm.provider, "zai");
+  assert.equal(glm.available, false, "no zai credentials in the temporary agent dir");
   config.providers.local.models = [{ ...model, id: "two", contextWindow: 20000 }];
   await save();
   const update = await live.prepare();
