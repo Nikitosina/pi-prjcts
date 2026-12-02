@@ -2,8 +2,7 @@ import { constants, open, realpath, lstat } from "node:fs/promises";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { McpClient, StdioTransport, type CallToolResult } from "@earendil-works/pi-mcp";
 import { defineTool, type ToolRegistration } from "@earendil-works/pi-durable";
-import type { TSchema } from "@earendil-works/pi-ai";
-import { Type } from "typebox";
+import { Type, type TSchema } from "typebox";
 
 /** Projects coordinator is master; only a Durable worker can receive implementation bindings. */
 export type DurableCapabilityCaller = "durable-worker";

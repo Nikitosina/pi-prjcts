@@ -4,11 +4,12 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { McpAbortError, McpHttpError, McpTimeoutError } from "@earendil-works/pi-mcp";
-import type { McpOAuthSettings } from "../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/oauth.js";
+import type { McpOAuthSettings } from "@earendil-works/pi-mcp/oauth";
 
 type PiOAuth = typeof import("../node_modules/@earendil-works/pi-coding-agent/dist/extensions/mcp/oauth.js");
 const require = createRequire(import.meta.url);
 let loaded: PiOAuth | undefined;
+const PINNED_SDK_VERSION = "1.7.0";
 class OAuthAdapterError extends Error {}
 
 /** Pi's private credential/refresh helpers are pinned together so its rotating-token lock stays shared with the CLI. */
@@ -16,8 +17,10 @@ function sdk(): PiOAuth {
   if (loaded) return loaded;
   const dist = dirname(fileURLToPath(import.meta.resolve("@earendil-works/pi-coding-agent")));
   const metadata: unknown = JSON.parse(readFileSync(join(dist, "..", "package.json"), "utf8"));
-  if (typeof metadata !== "object" || metadata === null || !("version" in metadata) || metadata.version !== "1.4.0")
-    throw new OAuthAdapterError("Projects MCP OAuth requires Pi SDK 1.4.0; check the pinned OAuth adapter before upgrading");
+  if (typeof metadata !== "object" || metadata === null || !("version" in metadata) || metadata.version !== PINNED_SDK_VERSION)
+    throw new OAuthAdapterError(
+      `Projects MCP OAuth requires Pi SDK ${PINNED_SDK_VERSION}; check the pinned OAuth adapter before upgrading`,
+    );
   const candidate: PiOAuth = require(join(dist, "extensions", "mcp", "oauth.js"));
   if (
     typeof candidate.McpOAuthCredentialStore !== "function" ||

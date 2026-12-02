@@ -23,6 +23,9 @@ import {
   section,
   type AgentChange,
   type Conversation,
+  type CommitPublication,
+  type ConversationView,
+  type Cursor,
   type Extension,
   type Storage,
   type Tx,
@@ -41,7 +44,7 @@ import { createCodemodeExtension } from "@earendil-works/pi-durable/codemode";
 import { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 import { CodemodeSandbox } from "@earendil-works/pi-codemode";
 import { Type } from "typebox";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { DEFAULT_REVIEW_RECHECKS, DEFAULT_STALL_MINUTES, DEFAULT_VERIFY_ROUNDS } from "./state.ts";
 import {
   FULL_COMMIT,
@@ -307,7 +310,7 @@ export type DurableRuntimeReport = {
   kind: "durable-report";
   projectId: string;
   message: string;
-  type?: ReportInfo["type"];
+  type?: ReportInfo["kind"];
   reason?: string;
   extension?: string;
   callback?: string;
@@ -595,7 +598,7 @@ export type DurableTaskDiagnostics = {
 };
 
 export type DurableLiveFrame = {
-  /** Committed transcript length; a change means the client should refresh its snapshot. */
+  /** ID of the newest committed entry; a change means the client should refresh its snapshot. */
   entries: number;
   running: boolean;
   attempt: number | null;
@@ -634,7 +637,46 @@ function thinkingText(content: unknown): string {
     .join("\n\n");
 }
 
-export function liveFrame(view: { entries: readonly unknown[]; docs: Readonly<Record<string, unknown>> }): DurableLiveFrame {
+/** A listener of every stored commit; the returned function detaches it. */
+export function observeCommits(harness: Harness, listener: (publication: CommitPublication) => void): () => void {
+  const observation = harness.observeCommits({ advance: listener, end: () => {} });
+  return () => observation.detach();
+}
+
+/** Frames need only the newest entry and the documents, so the watch window stays at one entry. */
+const FRAME_WINDOW = { min: 1 } as const;
+
+/** One read of a conversation's frame: attaches a watch, takes its first value and detaches. */
+export async function readLiveFrame(conversation: Conversation, context: Context): Promise<DurableLiveFrame> {
+  const watch = await conversation.watch(context, FRAME_WINDOW);
+  await watch.stop();
+  return liveFrame(watch.value);
+}
+
+/** Pushes each new view of a conversation, starting with the current one; the returned stop detaches the watch. */
+export async function watchLiveViews(
+  conversation: Conversation,
+  context: Context,
+  onView: (view: ConversationView) => void,
+  onEnd: () => void,
+): Promise<() => void> {
+  const watch = await conversation.watch(context, FRAME_WINDOW);
+  let stopped = false;
+  const stop = () => {
+    if (stopped) return;
+    stopped = true;
+    void watch.stop();
+    onEnd();
+  };
+  watch.start(async (call) => {
+    if (call.kind === "value") onView(call.value);
+  });
+  void watch.closed.then(stop);
+  onView(watch.value);
+  return stop;
+}
+
+export function liveFrame(view: Pick<ConversationView, "entries" | "before" | "docs">): DurableLiveFrame {
   const live = (view.docs["pi.live"] ?? {}) as {
     run?: unknown;
     generation?: {
@@ -655,7 +697,7 @@ export function liveFrame(view: { entries: readonly unknown[]; docs: Readonly<Re
     .map((part) => part.text ?? "")
     .join("");
   return {
-    entries: view.entries.length,
+    entries: Number(view.entries.at(-1)?.id ?? view.before ?? 0),
     running: live.run !== undefined,
     attempt: live.generation?.attempt ?? null,
     text: text.slice(0, LIVE_TEXT_LIMIT),
@@ -1674,7 +1716,7 @@ export async function openDurableProject(input: {
             return compactionPolicy(contextSettings, contextSettings?.contextWindow ?? catalogWindow());
           },
         },
-        onReport: (error, info) => {
+        onReport: ({ error, ...info }) => {
           // Diagnostics keep metadata only: the message can carry tool or model text.
           const { message: _message, ...about } = report(input.onReport, project.id, error, info);
           recentReports.push(about);
@@ -1781,9 +1823,9 @@ export async function openDurableProject(input: {
     // Commits seen before the stored Jobs document is read wait for it, so none reaches summaries without its nested conversations.
     let heldCommits: Parameters<ToolSummaries["observe"]>[1][] | null = [];
     const stopSummaryCommits = summaries
-      ? openedHarness.subscribeCommits((publication) => {
+      ? observeCommits(openedHarness, (publication) => {
           for (const change of publication.changes)
-            if (change.type === "document" && change.value && change.record.kind === JOBS_KIND) learnNested(change.value);
+            if (change.type === "document" && change.kind === "change" && change.record.kind === JOBS_KIND) learnNested(change.value);
           if (heldCommits) heldCommits.push(publication);
           else summaries.observe(project.id, publication, nested);
         })
@@ -1794,9 +1836,9 @@ export async function openDurableProject(input: {
     for (const publication of heldCommits.splice(0)) summaries?.observe(project.id, publication, nested);
     heldCommits = null;
     const stopFeed = input.onChange
-      ? openedHarness.subscribeCommits((publication) => {
+      ? observeCommits(openedHarness, (publication) => {
           for (const change of publication.changes) {
-            if (change.type !== "document" || !change.value) continue;
+            if (change.type !== "document" || change.kind !== "change") continue;
             if (change.record.kind === CHATS_KIND) learnChats(change.value);
             else if (change.record.kind === JOBS_KIND) learnAgents(change.value);
           }
@@ -1840,7 +1882,7 @@ export async function openDurableProject(input: {
       );
       process.stderr.write(JSON.stringify({ event: "coordinator-tier-move", projectId: project.id, from, to: next, failure }) + "\n");
     };
-    const stopTierRecovery = openedHarness.subscribeCommits((publication) => {
+    const stopTierRecovery = observeCommits(openedHarness, (publication) => {
       for (const change of publication.changes) {
         if (change.type !== "submission") continue;
         const record = change.value;
@@ -1965,11 +2007,11 @@ export async function openDurableProject(input: {
       const owned = (await jobs.snapshot(openedHarness)).jobs.find((job) => job.id === threadId);
       const child = owned ? await openedHarness.conversation(owned.workerConversation, context) : undefined;
       if (!child) return false;
-      const view = await child.viewState(context);
-      try {
-        return !view.value.entries.some((entry) => entry.model?.some((message) => message.role === "assistant"));
-      } finally {
-        view.dispose();
+      for (let cursor: Cursor | undefined; ;) {
+        const page = await child.entries({}, 200, cursor, context);
+        if (page.items.some((entry) => entry.model?.some((message) => message.role === "assistant"))) return false;
+        if (!page.next) return true;
+        cursor = page.next;
       }
     };
     // A caller joining a cleanup already in flight gets no progress of it.
@@ -2975,12 +3017,7 @@ export async function openDurableProject(input: {
         admitting(async () => {
           const { conversation, chat } = await resolveChat(id);
           if (chat.archived) throw new Error("Chat is archived; restore it before compacting");
-          const view = await conversation.viewState(context);
-          try {
-            if (liveFrame(view.value).compacting) throw new Error("This chat is already compacting");
-          } finally {
-            view.dispose();
-          }
+          if ((await readLiveFrame(conversation, context)).compacting) throw new Error("This chat is already compacting");
           await conversation.compact(undefined, context);
           return { started: true as const, chatId: chat.id };
         }),
@@ -2988,13 +3025,7 @@ export async function openDurableProject(input: {
         schedules.mutex.run(async () => {
           assertOpen();
           const { conversation, chat } = await resolveChat(id);
-          const view = await conversation.viewState(context);
-          let running: boolean;
-          try {
-            running = liveFrame(view.value).running;
-          } finally {
-            view.dispose();
-          }
+          const { running } = await readLiveFrame(conversation, context);
           await conversation.abort(context);
           const cancelled = await network?.cancel(conversation.id);
           return { stopped: running || chat.busy || !!cancelled, chatId: chat.id };
@@ -3015,12 +3046,8 @@ export async function openDurableProject(input: {
           const { conversation, chat } = await resolveChat(id);
           if (chat.archived) throw new Error("Chat is archived; restore it before reloading");
           if (chat.busy) throw new Error("This chat is working; wait for it to finish before reloading");
-          const view = await conversation.viewState(context);
-          try {
-            if (liveFrame(view.value).compacting) throw new Error("This chat is compacting; wait for it to finish before reloading");
-          } finally {
-            view.dispose();
-          }
+          if ((await readLiveFrame(conversation, context)).compacting)
+            throw new Error("This chat is compacting; wait for it to finish before reloading");
           const modelUpdate = await prepareModels();
           assertConfiguredModel(modelUpdate.candidate, coordinatorModel.provider, coordinatorModel.modelId, "Coordinator");
           for (const [role, ref] of Object.entries(roleModels))
@@ -3148,9 +3175,9 @@ export async function openDurableProject(input: {
       telemetrySnapshot: () => telemetry.snapshot(),
       taskDiagnostics: async () => {
         assertOpen();
-        const graph = await harness!.taskGraph(context);
+        const graph = await harness!.watchTaskGraph(context);
         const nodes = Object.values(graph.value.tasks).sort((a, b) => Number(a.id) - Number(b.id));
-        graph.dispose();
+        await graph.stop();
         return {
           tasks: nodes.slice(0, 200).map((node) => ({
             id: Number(node.id),
@@ -3289,15 +3316,10 @@ export async function openDurableProject(input: {
         if (!options.context) return page;
         const child = await openedHarness.conversation(conversationId, context);
         if (!child) throw new Error("Owned durable worker conversation is missing");
-        const view = await child.viewState(context);
-        try {
-          return {
-            ...page,
-            context: await workerContext(child, view.value, (model) => catalogModel(model.provider, model.modelId)?.contextWindow ?? null),
-          };
-        } finally {
-          view.dispose();
-        }
+        return {
+          ...page,
+          context: await workerContext(child, (model) => catalogModel(model.provider, model.modelId)?.contextWindow ?? null),
+        };
       },
       transcriptText: async (target, ref, range) => {
         assertOpen();
@@ -3319,28 +3341,25 @@ export async function openDurableProject(input: {
       },
       watchLive: async (onFrame, onEnd, id) => {
         assertOpen();
-        const view = await (await resolveChat(id)).conversation.viewState(context);
-        let last = "",
-          ended = false;
-        const push = (value: typeof view.value) => {
-          const frame = liveFrame(value),
-            key = JSON.stringify(frame);
-          if (key !== last) {
-            last = key;
-            onFrame(frame);
-          }
-        };
-        const unsubscribe = view.subscribe((value) => push(value));
-        const stop = () => {
-          if (ended) return;
-          ended = true;
-          liveWatchers.delete(stop);
-          unsubscribe();
-          view.dispose();
-          onEnd();
-        };
+        let last = "";
+        const stopWatch = await watchLiveViews(
+          (await resolveChat(id)).conversation,
+          context,
+          (view) => {
+            const frame = liveFrame(view),
+              key = JSON.stringify(frame);
+            if (key !== last) {
+              last = key;
+              onFrame(frame);
+            }
+          },
+          () => {
+            liveWatchers.delete(stop);
+            onEnd();
+          },
+        );
+        const stop = () => stopWatch();
         liveWatchers.add(stop);
-        push(view.value);
         return stop;
       },
       close: () => {
@@ -3728,12 +3747,11 @@ async function snapshot(
 ): Promise<DurableProjectSnapshot> {
   const identity = await harness.snapshot(DurableProjectIdentity, root.id, context);
   if (!identity?.projectId || identity.coordinatorConversationId === null) throw new Error("Durable project identity is missing");
-  const view = await chat.viewState(context);
-  try {
+  {
     // Unsettled inputs of this chat come from the live inspection; nothing here visits another conversation or scans a history.
     const active = (await harness.inspect(context)).submissions.filter((item) => item.type === "input" && item.conversationId === chat.id);
     const submissions = await Promise.all(active.map((item) => projectSubmission(harness, chat, Number(item.id)))),
-      frame = liveFrame(view.value);
+      frame = await readLiveFrame(chat, context);
     return {
       project,
       identities: { projectId: identity.projectId, coordinatorConversationId: identity.coordinatorConversationId },
@@ -3755,8 +3773,6 @@ async function snapshot(
         },
       },
     };
-  } finally {
-    view.dispose();
   }
 }
 
@@ -3786,14 +3802,13 @@ function contextTokens(messages: readonly Message[]): number {
 
 async function workerContext(
   child: Conversation,
-  view: Parameters<typeof liveFrame>[0],
   windowOf: (model: { provider: string; modelId: string }) => number | null,
 ): Promise<{ tokens: number; window: number | null; compacting: boolean; model: string | null }> {
   const model = (await child.agent(context)).model;
   return {
     tokens: contextTokens((await child.context(context)).messages),
     window: model ? windowOf(model) : null,
-    compacting: liveFrame(view).compacting,
+    compacting: (await readLiveFrame(child, context)).compacting,
     model: model ? `${model.provider}/${model.modelId}` : null,
   };
 }
@@ -4017,7 +4032,7 @@ export function durableReport(projectId: string, error: unknown, info?: ReportIn
   if (!info) return value;
   return {
     ...value,
-    type: info.type,
+    type: info.kind,
     ...("reason" in info ? { reason: info.reason } : {}),
     ...("extension" in info && info.extension ? { extension: info.extension } : {}),
     ...("callback" in info ? { callback: info.callback } : {}),

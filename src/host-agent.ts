@@ -8,7 +8,7 @@ import { openNodeSqliteStorage } from "@earendil-works/pi-durable/storage/sqlite
 import { Type, type Static } from "typebox";
 import { liveModelRuntime } from "./live-models.ts";
 import { durableGuardedStream } from "./model-guard.ts";
-import { liveFrame, type DurableLiveFrame } from "./durable-runtime.ts";
+import { liveFrame, observeCommits, readLiveFrame, watchLiveViews, type DurableLiveFrame } from "./durable-runtime.ts";
 import { readTranscriptPage, storageSource, type TranscriptPage } from "./transcript-reader.ts";
 import { HOST_AGENT_SCOPE, reconcileToolSummaries, withToolSummaries, type ToolSummaries } from "./tool-summaries.ts";
 import { normalizePromptBlocks, PromptBlockList, resolvePromptBlocks, type PromptBlock } from "./prompt-blocks.ts";
@@ -199,19 +199,23 @@ export async function openHostAgent(input: {
     await apply(settings);
 
     // The browser refetches history when a turn adds entries or finishes; streaming deltas alone are left to /live.
-    const view = await root.viewState(context);
     let seen = "";
-    const unsubscribe = view.subscribe((value) => {
-      const frame = liveFrame(value),
-        key = `${frame.entries}:${frame.running}`;
-      if (key === seen) return;
-      seen = key;
-      if (!frame.running)
-        void apply(settings).catch((error) => input.report(`The Host agent could not adopt its saved prompt: ${errorText(error)}`));
-      input.publish({ topic: "host-agent" });
-    });
+    const unsubscribe = await watchLiveViews(
+      root,
+      context,
+      (value) => {
+        const frame = liveFrame(value),
+          key = `${frame.entries}:${frame.running}`;
+        if (key === seen) return;
+        seen = key;
+        if (!frame.running)
+          void apply(settings).catch((error) => input.report(`The Host agent could not adopt its saved prompt: ${errorText(error)}`));
+        input.publish({ topic: "host-agent" });
+      },
+      () => {},
+    );
     const summaries = input.toolSummaries;
-    const stopCommits = summaries ? opened.subscribeCommits((publication) => summaries.observe(HOST_AGENT_SCOPE, publication)) : () => {};
+    const stopCommits = summaries ? observeCommits(opened, (publication) => summaries.observe(HOST_AGENT_SCOPE, publication)) : () => {};
     const stopSummaryWatch = summaries?.watch(HOST_AGENT_SCOPE, () => input.publish({ topic: "host-agent" })) ?? (() => {});
     if (summaries)
       await reconcileToolSummaries({ summaries, scope: HOST_AGENT_SCOPE, storage, context, nested: new Set() }).catch((error) =>
@@ -247,7 +251,7 @@ export async function openHostAgent(input: {
       },
       async stop() {
         assertOpen();
-        const running = liveFrame(view.value).running;
+        const { running } = await readLiveFrame(root, context);
         await root.abort(context);
         return { stopped: running };
       },
@@ -323,27 +327,24 @@ export async function openHostAgent(input: {
       },
       async watchLive(onFrame, onEnd) {
         assertOpen();
-        const live = await root.viewState(context);
-        let last = "",
-          ended = false;
-        const push = (value: typeof live.value) => {
-          const frame = liveFrame(value),
-            key = JSON.stringify(frame);
-          if (key === last) return;
-          last = key;
-          onFrame(frame);
-        };
-        const stopWatching = live.subscribe(push);
-        const stop = () => {
-          if (ended) return;
-          ended = true;
-          liveWatchers.delete(stop);
-          stopWatching();
-          live.dispose();
-          onEnd();
-        };
+        let last = "";
+        const stopWatching = await watchLiveViews(
+          root,
+          context,
+          (value) => {
+            const frame = liveFrame(value),
+              key = JSON.stringify(frame);
+            if (key === last) return;
+            last = key;
+            onFrame(frame);
+          },
+          () => {
+            liveWatchers.delete(stop);
+            onEnd();
+          },
+        );
+        const stop = () => stopWatching();
         liveWatchers.add(stop);
-        push(live.value);
         return stop;
       },
       close() {
@@ -353,7 +354,6 @@ export async function openHostAgent(input: {
           stopCommits();
           stopSummaryWatch();
           unsubscribe();
-          view.dispose();
           await opened.close(context);
           release();
         })();

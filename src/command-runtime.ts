@@ -5,7 +5,7 @@ import { basename } from "node:path";
 import { Type } from "typebox";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, defineTool, type Conversation, type Tx, type ToolExecutionApi } from "@earendil-works/pi-durable";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { loadProject, type Project } from "./state.ts";
 import { captureEvidenceBytes, readEvidence } from "./evidence.ts";
 import type { CommandProfile } from "./command-profile-types.ts";

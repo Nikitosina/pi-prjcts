@@ -1,7 +1,7 @@
 import { DatabaseSync } from "node:sqlite";
 import type { AssistantMessage, ImageContent, NestedToolCalls, TextContent, ToolResultMessage, Usage } from "@earendil-works/pi-ai";
 import type { ModelRuntime } from "@earendil-works/pi-coding-agent";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import type { CommitPublication, ConversationId, Cursor, EntryId, EntryRecord, Storage, TaskQuery } from "@earendil-works/pi-durable";
 import { Type, type Static, type TSchema } from "typebox";
 import { Compile } from "typebox/compile";
