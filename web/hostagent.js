@@ -447,8 +447,11 @@ export function mountHostagent(host, chat, media) {
   const sending = new Map(); // draft key → the text its send took, until that send settles
   const paintSending = () => (sending.has(draftKey) ? (form.dataset.sending = "1") : delete form.dataset.sending);
   function grow() {
+    const top = body.scrollTop;
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
+    // Measuring collapses the draft for a moment, and the browser clamps the transcript to that taller view.
+    body.scrollTop = top;
   }
   function showDraft() {
     draftKey = hostAgentDraftKey(host().storagePrefix);
