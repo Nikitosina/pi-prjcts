@@ -23,6 +23,9 @@ since the browser may deliver it after the layout already changed. Each transcri
   changes size while following is not re-pinned to the newest line.
 - F15 At the end of the transcript, the draft grows (several lines typed or pasted) and covers the newest lines instead of pushing
   them up, because an upward wheel that could not move the view (the macOS trackpad bounce at the end) stopped following.
+- F16 At the end of the transcript, with a draft already at its tallest, each typed letter moves the transcript down by the height
+  the draft can shrink to: resizing the draft collapses it for a moment, the browser clamps the transcript's scroll to the taller view,
+  and the draft's net height stays the same, so no resize re-pins it.
 - F6 A drag up while a reply streams (the scrollbar, or a text selection past the top edge) is pulled back to the bottom by the next
   chunk. Headless Chrome on macOS has overlay scrollbars, so the test drags a selection.
 - F7 Returning to the bottom (End, or scrolling down to the end) does not resume following.

@@ -948,9 +948,12 @@ export function mountChat(client, media, slash, memory) {
 
   function grow() {
     const atEnd = feed.clientHeight > 0 && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2,
-      before = input.style.height;
+      before = input.style.height,
+      top = feed.scrollTop;
     input.style.height = "auto";
     input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
+    // Measuring collapses the draft for a moment, and the browser clamps the transcript to that taller view (F16).
+    feed.scrollTop = top;
     // At the end the draft pushes the transcript up even when following stopped without moving the view (a trackpad bounce, F15).
     if (atEnd && input.style.height !== before) follow.follow();
   }
