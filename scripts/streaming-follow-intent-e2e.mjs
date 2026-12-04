@@ -339,6 +339,22 @@ await k.run(async () => {
   journeyCheck("F15 a draft growing at the end pushes the transcript up", (await at("#feed")).gap < 3, await at("#feed"));
   await more(1);
   journeyCheck("F15 the next chunk is followed again", (await at("#feed")).gap < 3, await at("#feed"));
+  // F16: a draft at its tallest keeps its height while the owner types; the transcript must not move.
+  await page.evaluate(
+    `(() => { const box = document.querySelector('#composer-input'); box.value = 'draft line\\n'.repeat(30); box.dispatchEvent(new Event('input')); box.focus(); box.setSelectionRange(box.value.length, box.value.length); })()`,
+  );
+  await frames();
+  await wheel("#feed", 100000);
+  const typedFrom = await at("#feed");
+  k.check("F16 fixture: the view is at the end", typedFrom.gap < 2, typedFrom);
+  await page.cdp("Input.insertText", { text: "x" });
+  await frames();
+  journeyCheck("F16 typing into a full-height draft keeps the transcript at the end", (await at("#feed")).gap < 3, {
+    typedFrom,
+    after: await at("#feed"),
+  });
+  await more(1);
+  journeyCheck("F16 the next chunk is followed after typing", (await at("#feed")).gap < 3, await at("#feed"));
   await page.evaluate(
     `(() => { const box = document.querySelector('#composer-input'); box.value = ''; box.dispatchEvent(new Event('input')); })()`,
   );
