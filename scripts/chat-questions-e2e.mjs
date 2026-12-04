@@ -96,6 +96,16 @@ await kit.run(async () => {
   check("Q15 420 px: no horizontal overflow", overflow);
   await view(1440, "claude");
 
+  // Q18: the answer field grows with a long answer and keeps that height across the re-render below.
+  const longAnswer = `${cards}[0].querySelector('textarea')`;
+  const oneLine = await ev(`${longAnswer}.getBoundingClientRect().height`);
+  await ev(
+    `(() => { const t = ${longAnswer}; t.value = 'answer line\\n'.repeat(5); t.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+  );
+  const grown = await ev(`${longAnswer}.getBoundingClientRect().height`);
+  check("Q18 the answer field grows with a long answer", grown > oneLine * 3, { oneLine, grown });
+  await page.shot("04-long-answer");
+
   // Q6: a draft survives re-renders and keeps focus.
   const free = `${cards}[1].querySelector('textarea')`;
   await ev(`(() => { const t = ${free}; t.focus(); t.value = 'Orion'; t.dispatchEvent(new Event('input', { bubbles: true })); })()`);
@@ -111,6 +121,8 @@ await kit.run(async () => {
     `(() => { const t = ${free}; return { value: t.value, focused: document.activeElement === t, cards: ${cards}.length }; })()`,
   );
   check("Q6/Q10 the composer sends while questions wait; a draft survives the re-render", kept.value === "Orion" && kept.cards === 2, kept);
+  const regrown = await ev(`${longAnswer}.getBoundingClientRect().height`);
+  check("Q18 a re-render keeps a long answer at its height", Math.abs(regrown - grown) < 2, { grown, regrown });
   check("Q16 typing in the answer field answers nothing", (await rpc({ action: "show", id })).inbox.filter((i) => !i.result).length === 3);
 
   // Q5: the free-text answer goes with its Answer button.

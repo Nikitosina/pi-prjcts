@@ -109,6 +109,19 @@ export function follower(node, from = { following: true, anchor: [] }) {
   };
 }
 
+/** Fits a draft box below the transcript `feed` to its text, up to `max` px; at the end the transcript stays at its newest line. */
+export function fitDraft(input, max, feed, follow) {
+  const atEnd = feed.clientHeight > 0 && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2,
+    before = input.style.height,
+    top = feed.scrollTop;
+  input.style.height = "auto";
+  input.style.height = `${Math.min(input.scrollHeight + input.offsetHeight - input.clientHeight, max)}px`;
+  // Measuring collapses the draft for a moment, and the browser clamps the transcript to that taller view (F16).
+  feed.scrollTop = top;
+  // At the end the draft pushes the transcript up even when following stopped without moving the view (a trackpad bounce, F15).
+  if (atEnd && input.style.height !== before) follow?.follow();
+}
+
 // A reader who scrolled up keeps the turn they are reading in place, even when new messages push older ones out of the window
 // `show` returns (streaming-scroll-viewport-failures.md R1). Inside the first turn in view it keeps the line read, as a change above
 // it in the same turn (thinking hidden, a summary arriving) would move it otherwise (F13).

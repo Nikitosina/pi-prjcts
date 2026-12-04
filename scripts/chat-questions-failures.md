@@ -19,6 +19,8 @@ Verify through an isolated host, fake model, browser. No real models, CI.
 - Q15 Light or dark theme: unreadable card/buttons (contrast), overflow at 420 px.
 - Q16 Keys 1-9 pick a choice while typing in a textarea (must only act outside inputs).
 - Q17 Existing E2Es driving #letter silently pass without verifying the answer path.
+- Q18 The answer field stays one line high while a long answer is typed, or a re-render shrinks a half-written answer back to one
+  line.
 
 ## The inbox at `/` (classic inbox retired 2026-11-04)
 

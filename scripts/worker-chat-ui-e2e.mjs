@@ -371,6 +371,11 @@ try {
   )
     throw Error("Chat bubbles or composer order wrong");
   result.checks.push("C3 worker chat layout: the task above, the composer below the conversation");
+  const oneLine = await evaluate(`${wtext}.getBoundingClientRect().height`, s);
+  await evaluate(`${wtext}.value = 'draft line\\n'.repeat(5); ${wtext}.dispatchEvent(new Event('input', { bubbles: true }))`, s);
+  const grown = await evaluate(`${wtext}.getBoundingClientRect().height`, s);
+  if (!(grown > oneLine * 3)) throw Error(`C19 the worker composer does not grow: ${oneLine} -> ${grown}`);
+  result.checks.push("C19 the worker composer grows with a multi-line draft");
   await evaluate(`${wtext}.value = 'Keep this draft'; ${wtext}.dispatchEvent(new Event('input', { bubbles: true }))`, s);
   await waitFor(`!!document.querySelector('#worker-feed .msg.agent strong')`, s, "live worker answer");
   if ((await evaluate(`${wtext}.value`, s)) !== "Keep this draft") throw Error("Refresh lost draft");

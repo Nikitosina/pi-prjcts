@@ -5,7 +5,7 @@ import { clip, clock, dur, esc, imagesHtml, markdown, oneLine } from "./format.j
 import { PathSource, insertText, pathsFromTransfer } from "./path-drop.js";
 import { mountAttachments, parseAttachments, sentFilesHtml } from "./attachments.js";
 import { chatArgs, emit, fail, on, stale, state, toast } from "./state.js";
-import { follower } from "./follow.js";
+import { fitDraft, follower } from "./follow.js";
 import { PENDING_PREFIX, chatDraftKey, draftRevision, loadDraft, settleDraft, takeDraftIf, typeDraft, withDraft } from "./drafts.js";
 
 export function mountChat(client, media, slash, memory) {
@@ -910,16 +910,20 @@ export function mountChat(client, media, slash, memory) {
     const waiting = (state.view?.inbox ?? []).filter(
       (item) => item.kind === "question" && !item.result && (questionChat(item)?.id ?? "main") === state.chatId,
     );
-    // Keep a half-written answer when the list re-renders.
+    // Keep a half-written answer and its height when the list re-renders; measuring here could move the transcript or run hidden.
     const drafts = new Map(
-      [...box.querySelectorAll("form[data-entry]")].map((node) => [node.dataset.entry, node.querySelector("textarea").value]),
+      [...box.querySelectorAll("form[data-entry]")].map((node) => [node.dataset.entry, node.querySelector("textarea")]),
     );
     box.innerHTML = waiting
       .map(
         (item) =>
-          `<form class="question" data-entry="${esc(item.id)}"><div class="q-head"><span class="badge s-needs">Needs you</span><b>${esc(item.title)}</b></div>${item.question && item.question.trim() !== item.title ? `<div class="q-body prose">${markdown(item.question)}</div>` : ""}${item.choices?.length ? `<div class="choices">${item.choices.map((choice, index) => `<button type="button" class="choice" data-choice="${esc(choice)}"><kbd>${index + 1}</kbd>${esc(choice)}</button>`).join("")}</div>` : ""}<div class="q-answer"><textarea rows="1" aria-label="Answer: ${esc(item.title)}" placeholder="Your answer…" maxlength="24000" required>${esc(drafts.get(item.id) ?? "")}</textarea><button type="submit" class="primary small">Answer</button></div></form>`,
+          `<form class="question" data-entry="${esc(item.id)}"><div class="q-head"><span class="badge s-needs">Needs you</span><b>${esc(item.title)}</b></div>${item.question && item.question.trim() !== item.title ? `<div class="q-body prose">${markdown(item.question)}</div>` : ""}${item.choices?.length ? `<div class="choices">${item.choices.map((choice, index) => `<button type="button" class="choice" data-choice="${esc(choice)}"><kbd>${index + 1}</kbd>${esc(choice)}</button>`).join("")}</div>` : ""}<div class="q-answer"><textarea rows="1" aria-label="Answer: ${esc(item.title)}" placeholder="Your answer…" maxlength="24000" required style="${esc(drafts.get(item.id)?.style.cssText ?? "")}">${esc(drafts.get(item.id)?.value ?? "")}</textarea><button type="submit" class="primary small">Answer</button></div></form>`,
       )
       .join("");
+  }
+  // Lower than the composer, so the question above the answer stays in view.
+  function fitAnswer(text) {
+    fitDraft(text, 200, feed, follow);
   }
   async function answer(entry, text) {
     const gen = state.generation;
@@ -938,6 +942,7 @@ export function mountChat(client, media, slash, memory) {
     const choice = event.target.closest("[data-choice]");
     if (choice) void answer(choice.closest("form").dataset.entry, choice.dataset.choice);
   });
+  document.querySelector("#questions").addEventListener("input", (event) => event.target.matches("textarea") && fitAnswer(event.target));
   document.querySelector("#questions").addEventListener("submit", (event) => {
     event.preventDefault();
     const node = event.target.closest("form");
@@ -946,17 +951,7 @@ export function mountChat(client, media, slash, memory) {
 
   // ---------------------------------------------------------------------------------------------------------------- composer
 
-  function grow() {
-    const atEnd = feed.clientHeight > 0 && feed.scrollHeight - feed.scrollTop - feed.clientHeight < 2,
-      before = input.style.height,
-      top = feed.scrollTop;
-    input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
-    // Measuring collapses the draft for a moment, and the browser clamps the transcript to that taller view (F16).
-    feed.scrollTop = top;
-    // At the end the draft pushes the transcript up even when following stopped without moving the view (a trackpad bounce, F15).
-    if (atEnd && input.style.height !== before) follow.follow();
-  }
+  const grow = () => fitDraft(input, 240, feed, follow);
   input.addEventListener("input", grow);
   form.addEventListener("dragover", (event) => {
     if (event.dataTransfer?.types.some((type) => type === "Files" || type === "text/uri-list")) event.preventDefault();

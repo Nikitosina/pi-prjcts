@@ -3,7 +3,7 @@
 import { uuid } from "./api.js";
 import { clip, dur, esc, oneLine, shortModel, tokens } from "./format.js";
 import { emit, fail, on, project, stale, state, toast } from "./state.js";
-import { follower } from "./follow.js";
+import { fitDraft, follower } from "./follow.js";
 import { parsePrReference, reviewTarget } from "./pr-reference.js";
 
 export function mountWorkers(client, chat, media) {
@@ -599,6 +599,8 @@ export function mountWorkers(client, chat, media) {
     if (form) {
       const text = form.querySelector("textarea");
       if (steer) text.focus();
+      const grow = () => fitDraft(text, 240, node, follow);
+      text.addEventListener("input", grow);
       text.addEventListener("keydown", (event) => {
         if (event.key === "Enter" && !event.shiftKey && !event.isComposing) {
           event.preventDefault();
@@ -611,6 +613,7 @@ export function mountWorkers(client, chat, media) {
         if (!value) return;
         const worker = find();
         text.value = "";
+        grow();
         try {
           await client.call(worker?.working ? "thread-steer" : "thread-send", {
             id: state.projectId,
@@ -623,6 +626,7 @@ export function mountWorkers(client, chat, media) {
           void load();
         } catch (error) {
           text.value = value;
+          grow();
           fail(error);
         }
       });
