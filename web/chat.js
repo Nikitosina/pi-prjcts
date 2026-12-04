@@ -910,17 +910,16 @@ export function mountChat(client, media, slash, memory) {
     const waiting = (state.view?.inbox ?? []).filter(
       (item) => item.kind === "question" && !item.result && (questionChat(item)?.id ?? "main") === state.chatId,
     );
-    // Keep a half-written answer when the list re-renders.
+    // Keep a half-written answer and its height when the list re-renders; measuring here could move the transcript or run hidden.
     const drafts = new Map(
-      [...box.querySelectorAll("form[data-entry]")].map((node) => [node.dataset.entry, node.querySelector("textarea").value]),
+      [...box.querySelectorAll("form[data-entry]")].map((node) => [node.dataset.entry, node.querySelector("textarea")]),
     );
     box.innerHTML = waiting
       .map(
         (item) =>
-          `<form class="question" data-entry="${esc(item.id)}"><div class="q-head"><span class="badge s-needs">Needs you</span><b>${esc(item.title)}</b></div>${item.question && item.question.trim() !== item.title ? `<div class="q-body prose">${markdown(item.question)}</div>` : ""}${item.choices?.length ? `<div class="choices">${item.choices.map((choice, index) => `<button type="button" class="choice" data-choice="${esc(choice)}"><kbd>${index + 1}</kbd>${esc(choice)}</button>`).join("")}</div>` : ""}<div class="q-answer"><textarea rows="1" aria-label="Answer: ${esc(item.title)}" placeholder="Your answer…" maxlength="24000" required>${esc(drafts.get(item.id) ?? "")}</textarea><button type="submit" class="primary small">Answer</button></div></form>`,
+          `<form class="question" data-entry="${esc(item.id)}"><div class="q-head"><span class="badge s-needs">Needs you</span><b>${esc(item.title)}</b></div>${item.question && item.question.trim() !== item.title ? `<div class="q-body prose">${markdown(item.question)}</div>` : ""}${item.choices?.length ? `<div class="choices">${item.choices.map((choice, index) => `<button type="button" class="choice" data-choice="${esc(choice)}"><kbd>${index + 1}</kbd>${esc(choice)}</button>`).join("")}</div>` : ""}<div class="q-answer"><textarea rows="1" aria-label="Answer: ${esc(item.title)}" placeholder="Your answer…" maxlength="24000" required style="${esc(drafts.get(item.id)?.style.cssText ?? "")}">${esc(drafts.get(item.id)?.value ?? "")}</textarea><button type="submit" class="primary small">Answer</button></div></form>`,
       )
       .join("");
-    for (const text of box.querySelectorAll("textarea")) if (text.value) fitAnswer(text);
   }
   // Lower than the composer, so the question above the answer stays in view.
   function fitAnswer(text) {
