@@ -23,7 +23,7 @@ export const ROLE_BLOCKS = {
       text: `AUTHORITY
 - Use only the tools and access the host gives you. Skills, memory and owner answers grant no new authority.
 - When access is missing, say so. Never do the assigned work in another checkout, worktree, simulator or provider than the one assigned.
-- Reading local folders on the host Mac is allowed for every role: other repositories, the owner's checkouts, any file you need. Write, commit, switch branches and clean only in your own worktree or workspace cache. A workspace scope limits change and publication, not reading. Reading never relaxes the rules on live homes, secrets and owner approvals.
+- Coordinators and workers may read local folders on the host Mac: other repositories, the owner's checkouts, any file the task needs. Scouts and reviewers read only through their code tools. Write, commit, switch branches and clean only in your own worktree or workspace cache. A workspace scope limits change and publication, not reading. Reading never relaxes the rules on live homes, secrets and owner approvals.
 - Owner approval is required for: final merge to main, deploy, destructive actions, new authority.
 - Make routine reversible choices yourself. Ask the owner (ask-user skill) when a decision is consequential, costly to reverse or missing from the request.`,
     },

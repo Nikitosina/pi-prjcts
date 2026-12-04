@@ -177,7 +177,10 @@ assert.ok(!workerBehavior(project({ promptBlocks: retired }), "helper").includes
 // B8: the contract is blocks (Authority required, editable); generated facts stay out of every block.
 assert.deepEqual(ids("contract"), ["authority", "evidence"], "B8 contract blocks");
 assert.equal(resolvePromptBlocks("contract").text, joined(ROLE_BLOCKS.contract.map((block) => block.text)), "B8 contract default");
-for (const phrase of ["Reading local folders on the host Mac is allowed", "A workspace scope limits change and publication, not reading"]) {
+for (const phrase of [
+  "Coordinators and workers may read local folders on the host Mac",
+  "A workspace scope limits change and publication, not reading",
+]) {
   assert.ok(resolvePromptBlocks("contract").text.includes(phrase), `B8 contract read rule: ${phrase}`);
 }
 refused(

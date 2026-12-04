@@ -130,7 +130,7 @@ export function coordinatorJobReadTools(input: {
   const catalog = defineTool({
     name: "projects_workspace_catalog",
     description:
-      "Read the owner-authorized workspace scopes. A scope limits change and publication, not reading local folders. Spawn a worker with an existing scopeId for scoped read, write and publication; the host binds those tools when the worker starts.",
+      "Read the owner-authorized workspace scopes. A scope limits change and publication, not reading local folders. Spawn a worker with an existing scopeId for scoped write and publication; the host binds those tools when the worker starts.",
     parameters: Type.Object({}),
     replay: "safe",
     async execute(_args, api) {
