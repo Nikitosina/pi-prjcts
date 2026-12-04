@@ -1,4 +1,4 @@
-import type { JsonValue } from "@earendil-works/chord";
+import type { JsonValue } from "@earendil-works/chord/json";
 
 /** A default tool response is at most this many bytes, its continuation metadata included. An explicit limit, offset or path argument reaches past it. */
 export const RESPONSE_LIMIT = 8 * 1024;

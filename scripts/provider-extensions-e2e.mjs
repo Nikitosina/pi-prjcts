@@ -57,7 +57,13 @@ const settingsFile = join(agentDir, "settings.json");
 // 5. Credentials that live only in auth.json (oauth and api_key entries, fake values): custom providers without apiKey, and the built-in openai-codex.
 const modelsFile = join(agentDir, "models.json"),
   modelsJson = JSON.parse(readFileSync(modelsFile, "utf8"));
-for (const name of ["credoauth", "credkey", "nocred"])
+// An oauth login only counts for a provider that can resolve it, so the custom oauth provider comes from an extension with a handler.
+write(
+  "extensions/ext-oauth.js",
+  `export default function (pi) { pi.registerProvider('credoauth', { baseUrl: ${JSON.stringify(base + "/cred/v1")}, api: 'openai-completions', models: ${JSON.stringify([model("credoauth-m")])},
+  oauth: { name: 'Fake OAuth', login: async () => { throw new Error('no login'); }, refreshToken: async (credentials) => credentials, getApiKey: (credentials) => credentials.access } }); }`,
+);
+for (const name of ["credkey", "nocred"])
   modelsJson.providers[name] = { baseUrl: base + "/cred/v1", api: "openai-completions", models: [model(`${name}-m`)] };
 writeFileSync(modelsFile, JSON.stringify(modelsJson));
 const oauth = { type: "oauth", access: "fake-access", refresh: "fake-refresh", expires: Date.now() + 86400000 * 365 };

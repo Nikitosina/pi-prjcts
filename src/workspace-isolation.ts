@@ -4,7 +4,7 @@ import { basename, dirname, isAbsolute, relative, resolve, sep } from "node:path
 import { Value } from "typebox/value";
 import { BACKGROUND_CONTEXT } from "@earendil-works/chord/context";
 import { defineDoc, type Conversation } from "@earendil-works/pi-durable";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { cli } from "./vcs.ts";
 import { plugins } from "./plugins.ts";
 import type { IsolationBackend } from "./plugin-types.ts";

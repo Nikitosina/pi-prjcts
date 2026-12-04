@@ -1,5 +1,5 @@
 import type { Conversation, ToolExecutionApi, ToolRegistration, Tx, defineExtension } from "@earendil-works/pi-durable";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 export type { Conversation, ToolExecutionApi, ToolRegistration, Tx, Context };
 import type * as Durable from "@earendil-works/pi-durable";
 import type * as Typebox from "typebox";

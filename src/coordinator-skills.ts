@@ -4,7 +4,7 @@ import { parseFrontmatter, type ResourceLoader, type Skill } from "@earendil-wor
 import { defineExtension, defineTool, type Conversation, type ToolExecutionApi } from "@earendil-works/pi-durable";
 import { Type } from "typebox";
 import { skillPresent } from "./skill-profiles.ts";
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 
 /** Owner-invoked skills: `/skill:<name>` anywhere in the composer (start of text or after whitespace), expanded like pi does before it reaches the coordinator. */
 type Loader = Pick<ResourceLoader, "getSkills">;

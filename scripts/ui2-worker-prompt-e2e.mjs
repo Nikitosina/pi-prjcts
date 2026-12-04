@@ -2,18 +2,13 @@
 // before prompt blocks (base commit 9f4ee13) prepared: still to be checked, then frozen on its original prompt with the backend's
 // reason; a worker this host prepared is current, with no line at all. Fakes only; the upgrade flow follows scripts/prompt-blocks-legacy-e2e.mjs.
 // Failure cases: scripts/ui2-prompt-editor-failures.md (E20-E22).
-import { cpSync, existsSync, mkdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
-import { execFileSync } from "node:child_process";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { randomUUID } from "node:crypto";
+import { legacyCore } from "./lib/legacy-core.mjs";
 
 const BASE = "9f4ee13";
 const repo = process.cwd(),
-  core = join(realpathSync(tmpdir()), `ui2-worker-prompt-core-${randomUUID()}`);
-mkdirSync(core, { mode: 0o700 });
-execFileSync("/bin/sh", ["-c", `git -C "${repo}" archive ${BASE} src web web-ui2 relay package.json tsconfig.json | tar -x -C "${core}"`]);
-symlinkSync(join(repo, "node_modules"), join(core, "node_modules"));
+  oldHost = legacyCore(repo, BASE, "ui2-worker-prompt"),
+  core = oldHost.core;
 process.env.PI_PROJECTS_CORE = core;
 
 const { createKit, call, say } = await import("./lib/e2e-kit.mjs");
@@ -39,10 +34,7 @@ try {
 
     // Upgrade: the same home, now on this branch's code (backend and the inbox).
     await kit.stopHost();
-    for (const dir of ["src", "web"]) {
-      rmSync(join(core, dir), { recursive: true, force: true });
-      cpSync(join(repo, dir), join(core, dir), { recursive: true });
-    }
+    oldHost.upgrade(["src", "web"]);
     kit.startHost();
     await kit.waitHost();
     const agent = async (marker) => (await rpc({ action: "jobs-snapshot", id })).agents.find((item) => item.brief.includes(marker));
@@ -128,5 +120,5 @@ try {
     await page.shot("03-frozen-390", { force: true });
   });
 } finally {
-  if (existsSync(core)) rmSync(core, { recursive: true, force: true });
+  oldHost.remove();
 }

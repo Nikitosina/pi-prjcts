@@ -233,7 +233,7 @@ try {
   pass("Dangling storage symlink rejected");
   assert.deepEqual(
     durableReport("p1", new Error("boom"), {
-      type: "task_faulted",
+      kind: "task_faulted",
       reason: "threw",
       extension: "projects.jobs",
       task: { id: 7, kind: "pi.tool", conversationId: 3 },

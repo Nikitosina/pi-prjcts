@@ -1,4 +1,4 @@
-import type { Context } from "@earendil-works/chord";
+import type { Context } from "@earendil-works/chord/context";
 import { InboxDoc, type ConversationId, type InboxItem, type ToolExecutionApi } from "@earendil-works/pi-durable";
 
 /** How a message waits for the agent: a steer is placed after the current tool round, a follow-up after the turn ends. */
