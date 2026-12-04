@@ -10,6 +10,8 @@ to their result), C15/C17 (reports carry internal origin and never render as the
 (latest turns with older history above, 390 px). Retired with the classic client: C9 (the new client shows tool rows and thoughts on
 purpose), C10-C13/C16 (classic renderer module checks), C18 (checkpoint pane injected through classic modules) and tool icon colours.
 
+C19 The worker composer stays one line high while several lines are typed, hiding all but the last one.
+
 ### C6 under load: Enter right after opening a worker did nothing (found 2026-11-04)
 The worker view rendered its composer at once but attached the Enter and submit handlers only after `thread-history` returned. On a
 busy machine the owner could type and press Enter in that window and nothing was sent. Red: 3 of 6 parallel runs timed out on

@@ -1705,6 +1705,7 @@ pre.code,
 }
 .q-answer {
   display: flex;
+  align-items: flex-end;
   gap: 8px;
   margin-top: 8px;
 }

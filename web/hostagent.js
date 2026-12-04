@@ -5,6 +5,7 @@
 import { uuid } from "./api.js";
 import { clip, esc, markdown, oneLine, shortModel } from "./format.js";
 import { emit, fail, inline, on, state, toast } from "./state.js";
+import { fitDraft } from "./follow.js";
 import { draftRevision, hostAgentDraftKey, joinDraft, loadDraft, restoreDraft, settleDraft, typeDraft } from "./drafts.js";
 
 export function mountHostagent(host, chat, media) {
@@ -446,13 +447,7 @@ export function mountHostagent(host, chat, media) {
   let draftKey = null;
   const sending = new Map(); // draft key → the text its send took, until that send settles
   const paintSending = () => (sending.has(draftKey) ? (form.dataset.sending = "1") : delete form.dataset.sending);
-  function grow() {
-    const top = body.scrollTop;
-    input.style.height = "auto";
-    input.style.height = `${Math.min(input.scrollHeight, 240)}px`;
-    // Measuring collapses the draft for a moment, and the browser clamps the transcript to that taller view.
-    body.scrollTop = top;
-  }
+  const grow = () => fitDraft(input, 240, body);
   function showDraft() {
     draftKey = hostAgentDraftKey(host().storagePrefix);
     const stored = loadDraft(draftKey);
